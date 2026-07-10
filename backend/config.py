@@ -1,0 +1,92 @@
+"""Application configuration with JSON persistence."""
+import json
+import threading
+from pathlib import Path
+
+DEFAULTS = {
+    # Navigation input
+    "nav_mode": "sim",         # sim | real
+    "nav_protocol": "udp",     # udp | tcp (real mode)
+    "nav_host": "0.0.0.0",     # bind host (udp) / connect host (tcp)
+    "nav_port": 9000,
+    # Depth referencing
+    "draft_m": 0.0,            # transducer face depth below waterline (added to sonar distance)
+    # Ping validity
+    "min_confidence": 50,      # % threshold for a ping to be considered valid
+    # Nav <-> ping time matching
+    "match_max_gap_s": 2.0,    # max nav bracket gap / extrapolation tolerance
+    "match_timeout_s": 3.0,    # how long a ping waits for a newer nav fix
+    # Depth grid
+    "cell_size_m": 2.0,        # max cell size of the interpolation grid
+    "grid_method": "linear",   # nearest | linear | cubic | idw
+    "max_interp_dist_m": 10.0, # cells farther than this from any sounding are masked
+    "show_rejected": False,    # frontend hint: draw rejected pings on the map
+    "palette": "haxby",        # depth colour palette (see depth_grid.PALETTES)
+    "scale_min": None,         # fixed depth-scale min (m); None -> auto
+    "scale_max": None,         # fixed depth-scale max (m); None -> auto
+    "grid_opacity": 0.75,      # grid overlay opacity
+    # Data logging
+    "log_dir": None,           # directory for datagram CSVs; None -> <root>/logs
+    # Persistent sonar settings (re-applied on connect). None -> not saved yet.
+    "apply_saved_on_connect": True,
+    "sonar_speed_of_sound": None,   # mm/s
+    "sonar_ping_interval": None,    # ms
+    "sonar_gain_setting": None,     # 0-6
+    "sonar_mode_auto": None,        # 0/1
+    "sonar_scan_start": None,       # mm
+    "sonar_scan_length": None,      # mm
+    "sonar_ping_enable": None,      # 0/1
+    # Echogram display
+    "echo_px_per_ping": 1,          # horizontal pixels advanced per ping
+    "echo_time_mode": "elapsed",    # elapsed | clock
+}
+
+
+class AppConfig:
+    def __init__(self, path: Path):
+        self._path = path
+        self._lock = threading.Lock()
+        self._data = dict(DEFAULTS)
+
+    @classmethod
+    def load(cls, path: Path) -> "AppConfig":
+        cfg = cls(path)
+        try:
+            if path.exists():
+                stored = json.loads(path.read_text(encoding="utf-8"))
+                for k in DEFAULTS:
+                    if k in stored:
+                        cfg._data[k] = stored[k]
+        except Exception:
+            pass
+        return cfg
+
+    def save(self):
+        try:
+            self._path.write_text(json.dumps(self._data, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    def to_dict(self) -> dict:
+        with self._lock:
+            return dict(self._data)
+
+    def update(self, patch: dict) -> list:
+        """Apply a partial update. Returns the list of keys that changed."""
+        changed = []
+        with self._lock:
+            for k, v in patch.items():
+                if k in DEFAULTS and self._data.get(k) != v:
+                    self._data[k] = type(DEFAULTS[k])(v) if DEFAULTS[k] is not None else v
+                    changed.append(k)
+        if changed:
+            self.save()
+        return changed
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        d = object.__getattribute__(self, "_data")
+        if name in d:
+            return d[name]
+        raise AttributeError(name)

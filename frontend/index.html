@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SonarViewer — Ping1D</title>
+<link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+
+<header id="topbar">
+  <span id="brand">SonarViewer <small>Ping1D</small></span>
+
+  <div class="tb-group">
+    <span class="tb-label">SONAR</span>
+    <select id="port-select" title="Serial port"></select>
+    <button id="btn-ports" class="mini" title="Refresh port list">&#8635;</button>
+    <select id="baud-select" title="Baud rate">
+      <option value="115200" selected>115200</option>
+      <option value="9600">9600</option>
+      <option value="57600">57600</option>
+      <option value="230400">230400</option>
+    </select>
+    <button id="btn-connect" class="primary">Connect</button>
+    <span id="conn-state" class="badge off">off</span>
+  </div>
+
+  <div class="tb-group">
+    <span class="tb-label">NAVIGATION / SENSORS</span>
+    <span id="nav-state" class="badge off">nav —</span>
+    <select id="nav-mode" title="Navigation source">
+      <option value="sim">Simulated</option>
+      <option value="real">Real input</option>
+    </select>
+    <button id="btn-nav-settings" class="mini" title="Navigation &amp; sensor settings">&#9881; Settings</button>
+  </div>
+
+  <span class="spacer"></span>
+</header>
+
+<main>
+  <div id="left-col">
+
+    <section id="sonar-pane" class="pane">
+      <div class="pane-head">
+        <span>Echogram</span>
+        <span id="depth-readout">— m</span>
+        <span class="spacer"></span>
+        <label class="chk">Zoom
+          <select id="wf-zoom" title="Horizontal pixels per ping">
+            <option value="1">1×</option>
+            <option value="2">2×</option>
+            <option value="3">3×</option>
+            <option value="4">4×</option>
+          </select></label>
+        <label class="chk">Time
+          <select id="wf-timemode" title="Time axis labels">
+            <option value="elapsed">elapsed</option>
+            <option value="clock">clock</option>
+          </select></label>
+        <button class="mini" id="btn-wf-clear" title="Clear echogram">Clear</button>
+        <button class="mini" id="btn-sonar-settings" title="Sonar settings">&#9881; Sonar</button>
+        <button class="mini" id="btn-expand-sonar" title="Expand">&#x2922;</button>
+      </div>
+      <div id="wf-wrap">
+        <div id="wf-row">
+          <canvas id="wf-axis" width="52" height="420"></canvas>
+          <canvas id="wf" width="900" height="420"></canvas>
+          <canvas id="ascan" width="130" height="420"></canvas>
+        </div>
+        <div id="wf-time-row">
+          <div class="wf-spacer-l"></div>
+          <canvas id="wf-time" width="900" height="20"></canvas>
+          <div class="wf-spacer-r"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="map-pane" class="pane">
+      <div class="pane-head">
+        <span>Map</span>
+        <label class="chk"><input type="checkbox" id="gc-follow" checked> Follow</label>
+        <label class="chk"><input type="checkbox" id="gc-showgrid" checked> Grid</label>
+        <label class="chk"><input type="checkbox" id="gc-showpts"> Soundings</label>
+        <label class="chk"><input type="checkbox" id="gc-showrej"> Rejected</label>
+        <span class="spacer"></span>
+        <span id="rec-info" class="rec-info"></span>
+        <button id="btn-record" class="mini">&#9679; Record</button>
+        <button class="mini" id="btn-logcfg" title="Data logging">Logging&nbsp;&#9662;</button>
+        <button class="mini" id="btn-gridcfg" title="Depth grid display">Grid&nbsp;&#9662;</button>
+        <button class="mini" id="btn-routecfg" title="Waypoint route">Route&nbsp;&#9662;</button>
+        <button class="mini" id="btn-datacfg" title="Datagrams &amp; export">Data&nbsp;&#9662;</button>
+        <button class="mini" id="btn-expand-map" title="Expand">&#x2922;</button>
+      </div>
+      <div id="map-wrap">
+        <div id="map"></div>
+
+        <div id="grid-cfg" class="mapcfg hidden">
+          <h4>Depth grid display</h4>
+          <label>Max cell size (m)
+            <input type="number" id="gc-cell" min="0.1" step="0.5" value="2.0"></label>
+          <label>Interpolation
+            <select id="gc-method">
+              <option value="linear">Linear (Delaunay)</option>
+              <option value="cubic">Cubic (Clough-Tocher)</option>
+              <option value="idw">IDW (inverse distance)</option>
+              <option value="nearest">Nearest</option>
+            </select></label>
+          <label>Min confidence (%)
+            <input type="number" id="gc-minconf" min="0" max="100" step="5" value="50"></label>
+          <label>Max interp. distance (m)
+            <input type="number" id="gc-maxdist" min="1" step="1" value="10"></label>
+          <label>Palette
+            <select id="gc-palette"></select></label>
+          <label>Opacity
+            <input type="range" id="gc-opacity" min="0.2" max="1" step="0.05" value="0.75"></label>
+          <label><span>Depth scale</span>
+            <label class="chk"><input type="checkbox" id="gc-autoscale" checked> Auto</label></label>
+          <label>Scale min (m)
+            <input type="number" id="gc-scalemin" step="0.5" value="0" disabled></label>
+          <label>Scale max (m)
+            <input type="number" id="gc-scalemax" step="0.5" value="20" disabled></label>
+          <div class="row">
+            <button id="gc-apply" class="primary">Apply</button>
+            <button id="gc-clear" class="danger">Clear grid</button>
+          </div>
+        </div>
+
+        <div id="route-cfg" class="mapcfg hidden">
+          <h4>Waypoint route</h4>
+          <p class="muted small">Load a survey-plan CSV (columns:
+            <code>lat,lon,radius(m),speed(kn)</code>; lines starting with # are ignored).</p>
+          <input type="file" id="route-file" accept=".csv,text/csv">
+          <div id="route-info" class="muted small"></div>
+          <label class="chk"><input type="checkbox" id="route-show" checked> Show route</label>
+          <label class="chk"><input type="checkbox" id="route-circles" checked> Show waypoint radii</label>
+          <div class="row">
+            <button id="route-fit" class="mini">Zoom to route</button>
+            <button id="route-clear" class="danger mini">Remove route</button>
+          </div>
+        </div>
+
+        <div id="data-cfg" class="mapcfg hidden">
+          <h4>Datagrams &amp; export</h4>
+          <label>Previous datagram
+            <select id="data-file"></select></label>
+          <div class="row">
+            <button id="data-refresh" class="mini">&#8635; List</button>
+            <button id="data-load" class="primary mini">Load on map</button>
+          </div>
+          <label class="chk"><input type="checkbox" id="data-show" checked> Show loaded datagram</label>
+          <div id="data-info" class="muted small"></div>
+          <hr>
+          <h4>Export XYZ</h4>
+          <label>Points
+            <select id="xyz-kind">
+              <option value="raw">Raw soundings (irregular)</option>
+              <option value="grid">Interpolated grid (regular)</option>
+            </select></label>
+          <label>Grid cell (m)
+            <input type="number" id="xyz-cell" min="0.1" step="0.5" value="2.0"></label>
+          <div class="row"><button id="xyz-export" class="primary">Export .xyz</button></div>
+        </div>
+
+        <div id="log-cfg" class="mapcfg hidden">
+          <h4>Data logging</h4>
+          <p class="muted small">Merged nav+ping datagram CSV, one row per ping.</p>
+          <label>Save folder
+            <input type="text" id="in-logdir" placeholder="(default: ./logs)"></label>
+          <label>File name
+            <input type="text" id="in-logname" placeholder="auto timestamp"></label>
+          <div class="row">
+            <button id="btn-logdir" class="mini">Save folder</button>
+            <button id="btn-record2" class="primary">&#9679; Start / Stop</button>
+          </div>
+          <div id="log-info" class="muted small"></div>
+        </div>
+
+        <div id="legend" class="hidden">
+          <div id="legend-bar"></div>
+          <div id="legend-labels"><span id="legend-min"></span><span id="legend-max"></span></div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <aside id="side">
+    <div class="block">
+      <h3>Ping</h3>
+      <div class="rows" id="rows-ping"></div>
+    </div>
+    <div class="block">
+      <h3>Navigation</h3>
+      <div class="rows" id="rows-nav"></div>
+    </div>
+  </aside>
+</main>
+
+<footer id="statusline">Ready.</footer>
+
+<div id="drawer-backdrop" class="hidden"></div>
+
+<!-- ── Sonar settings drawer (opened from the echogram pane) ── -->
+<div id="sonar-drawer" class="drawer hidden">
+  <div class="drawer-head">
+    <h2>Sonar settings</h2>
+    <button class="mini" id="btn-close-sonar">&#10005;</button>
+  </div>
+  <div id="device-info" class="muted">not connected</div>
+
+  <label class="chk toggle"><input type="checkbox" id="in-apply-saved" checked>
+    Remember settings &amp; re-apply on connect</label>
+
+  <div class="setting">
+    <label>Speed of sound (m/s)</label>
+    <span class="cur" id="cur-sos">—</span>
+    <input type="number" id="in-sos" min="1000" max="2000" step="0.5" value="1500">
+    <button data-set="speed_of_sound" class="btn-set">Set</button>
+    <button id="btn-svs" class="mini">Calculator…</button>
+  </div>
+
+  <div class="setting">
+    <label>Ping interval (ms)</label>
+    <span class="cur" id="cur-interval">—</span>
+    <input type="number" id="in-interval" min="20" max="10000" step="10" value="100">
+    <button data-set="ping_interval" class="btn-set">Set</button>
+  </div>
+
+  <div class="setting">
+    <label>Receiver gain</label>
+    <span class="cur" id="cur-gain">—</span>
+    <select id="in-gain"></select>
+    <button data-set="gain_setting" class="btn-set">Set</button>
+  </div>
+
+  <div class="setting">
+    <label>Scan range (m)</label>
+    <span class="cur" id="cur-range">—</span>
+    <span class="inline">
+      start <input type="number" id="in-range-start" min="0" max="100" step="0.5" value="0" class="narrow">
+      length <input type="number" id="in-range-len" min="1" max="100" step="0.5" value="15" class="narrow">
+    </span>
+    <button data-set="range" class="btn-set">Set</button>
+  </div>
+
+  <div class="setting">
+    <label>Auto mode <small>(gain + range, joint)</small></label>
+    <span class="cur" id="cur-auto">—</span>
+    <button id="btn-auto-on" class="btn-set">Auto ON</button>
+    <button id="btn-auto-off" class="btn-set">Manual</button>
+  </div>
+
+  <div class="setting">
+    <label>Acoustic output</label>
+    <span class="cur" id="cur-enable">—</span>
+    <button id="btn-enable-on" class="btn-set">Enable</button>
+    <button id="btn-enable-off" class="btn-set">Disable</button>
+  </div>
+
+  <div class="setting">
+    <label>Pulse duration <small>(read-only on stock firmware)</small></label>
+    <span class="cur" id="cur-pulse">—</span>
+  </div>
+
+  <div class="setting">
+    <label>Transducer draft (m) <small>added to sonar distance</small></label>
+    <span class="cur" id="cur-draft">—</span>
+    <input type="number" id="in-draft" min="0" max="10" step="0.05" value="0">
+    <button id="btn-draft" class="btn-set">Set</button>
+  </div>
+
+  <hr>
+  <div class="setting">
+    <button id="btn-all-auto" class="primary">All Auto</button>
+    <button id="btn-factory" class="danger">Restore factory defaults</button>
+    <button id="btn-refresh-settings" class="mini">Re-read from device</button>
+  </div>
+  <p class="muted small">Factory restore re-applies the documented defaults
+  (auto mode, 1500 m/s, 100 ms interval, output enabled). The Ping1D also
+  resets itself on every power cycle — saved settings are re-applied
+  automatically on connect when the option above is enabled.</p>
+
+  <div id="sonar-msg"></div>
+</div>
+
+<!-- ── Navigation / sensor settings drawer (opened from the top bar) ── -->
+<div id="nav-drawer" class="drawer hidden">
+  <div class="drawer-head">
+    <h2>Navigation / sensor settings</h2>
+    <button class="mini" id="btn-close-nav">&#10005;</button>
+  </div>
+
+  <h3>Navigation source</h3>
+  <div class="setting">
+    <label>Source</label>
+    <span class="cur" id="cur-navmode">—</span>
+    <select id="in-navmode">
+      <option value="sim">Simulated survey</option>
+      <option value="real">Real input (network)</option>
+    </select>
+  </div>
+  <div class="setting" id="nav-real-row">
+    <label>Protocol / Host / Port</label>
+    <select id="in-navproto" class="narrow">
+      <option value="udp">UDP</option>
+      <option value="tcp">TCP</option>
+    </select>
+    <input type="text" id="in-navhost" value="0.0.0.0" style="width:110px">
+    <input type="number" id="in-navport" min="1" max="65535" value="9000" class="narrow">
+  </div>
+  <div class="setting">
+    <button id="btn-navapply" class="primary">Apply navigation source</button>
+  </div>
+  <p class="muted small">UDP binds the port to receive the boat broadcast
+    (use 0.0.0.0 for all interfaces). TCP connects to the broadcaster acting
+    as a server. Live status shows in the top-bar badge.</p>
+
+  <hr>
+  <h3>Time matching</h3>
+  <div class="setting">
+    <label>Nav match tolerance (s) <small>max nav↔ping time gap</small></label>
+    <span class="cur" id="cur-gap">—</span>
+    <input type="number" id="in-gap" min="0.2" max="30" step="0.2" value="2">
+    <button id="btn-gap" class="btn-set">Set</button>
+  </div>
+
+  <div id="nav-msg"></div>
+</div>
+
+<!-- SVS calculator modal -->
+<div id="svs-modal" class="hidden">
+  <div class="modal-box">
+    <div class="drawer-head"><h2>Sound velocity calculator</h2>
+      <button class="mini" id="btn-close-svs">&#10005;</button></div>
+    <div class="setting">
+      <label>Water type</label>
+      <select id="svs-type">
+        <option value="sea">Sea water (35 PSU)</option>
+        <option value="brackish">Brackish / estuary (15 PSU)</option>
+        <option value="river">River (0 PSU)</option>
+        <option value="lake">Lake (0 PSU)</option>
+        <option value="pool">Pool (0.3 PSU)</option>
+        <option value="custom">Custom</option>
+      </select>
+    </div>
+    <div class="setting"><label>Temperature (&deg;C)</label>
+      <input type="number" id="svs-temp" step="0.5" value="15"></div>
+    <div class="setting"><label>Salinity (PSU)</label>
+      <input type="number" id="svs-sal" step="0.5" value="35"></div>
+    <div class="setting"><label>Depth (m)</label>
+      <input type="number" id="svs-depth" step="1" value="5"></div>
+    <div id="svs-result" class="svs-result">—</div>
+    <div class="row">
+      <button id="btn-svs-apply" class="primary">Apply to sonar</button>
+    </div>
+  </div>
+</div>
+
+<script src="/static/vendor/leaflet/leaflet.js"></script>
+<script src="/static/js/app.js"></script>
+<script src="/static/js/panel.js"></script>
+<script src="/static/js/waterfall.js"></script>
+<script src="/static/js/settings.js"></script>
+<script src="/static/js/map.js"></script>
+</body>
+</html>

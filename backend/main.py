@@ -1,0 +1,509 @@
+"""SonarViewer backend — FastAPI app, WebSocket hub and REST API.
+
+Run with:  python run.py   (or: uvicorn backend.main:app --host 0.0.0.0 --port 8090)
+Env vars:  PING_SIMULATOR=1  auto-connect the built-in sonar simulator
+           SONAR_PORT=COM5   auto-connect a real serial port at startup
+"""
+import asyncio
+import os
+import threading
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import Body, FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+
+from .config import AppConfig
+from .csv_logger import CsvLogger, list_datagrams, load_datagram
+from .depth_grid import PALETTES, DepthGrid
+from .nav_listener import NavManager
+from .ping_service import GAIN_VALUES, PingService
+from .svs import WATER_PRESETS, sound_speed
+from .tile_proxy import LAYERS, TileProxy
+from .time_matcher import TimeMatcher
+
+ROOT = Path(__file__).resolve().parent.parent
+FRONTEND = ROOT / "frontend"
+
+cfg = AppConfig.load(ROOT / "config.json")
+
+
+def _log_dir() -> Path:
+    d = cfg.to_dict().get("log_dir")
+    return Path(d) if d else (ROOT / "logs")
+
+
+# ────────────────────────────────────────────────────────────────────────
+# WebSocket hub (thread-safe emit -> async broadcast)
+# ────────────────────────────────────────────────────────────────────────
+class Hub:
+    def __init__(self):
+        self.clients: set[WebSocket] = set()
+        self._q: asyncio.Queue | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+    def attach(self, loop: asyncio.AbstractEventLoop):
+        self._loop = loop
+        self._q = asyncio.Queue(maxsize=2000)
+
+    def emit(self, msg: dict):
+        """Thread-safe: may be called from any worker thread."""
+        loop, q = self._loop, self._q
+        if loop is None or q is None:
+            return
+        def _put():
+            if q.full():
+                try:
+                    q.get_nowait()
+                except Exception:
+                    pass
+            q.put_nowait(msg)
+        try:
+            loop.call_soon_threadsafe(_put)
+        except RuntimeError:
+            pass
+
+    async def run(self):
+        while True:
+            msg = await self._q.get()
+            dead = []
+            for ws in list(self.clients):
+                try:
+                    await ws.send_json(msg)
+                except Exception:
+                    dead.append(ws)
+            for ws in dead:
+                self.clients.discard(ws)
+
+
+hub = Hub()
+grid = DepthGrid(cfg)
+csvlog = CsvLogger(ROOT / "logs")
+tiles = TileProxy(ROOT / "tiles_cache")
+
+nav = NavManager(hub.emit, lambda fix: _on_nav_fix(fix))
+matcher = TimeMatcher(lambda: nav.clock_offset,
+                      max_gap_s=cfg.match_max_gap_s,
+                      wait_timeout_s=cfg.match_timeout_s)
+
+
+# ────────────────────────────────────────────────────────────────────────
+# Matching pipeline (runs in serial / nav worker threads)
+# ────────────────────────────────────────────────────────────────────────
+def _handle_matches(results):
+    for ping, navi, gap, reason in results:
+        conf = ping.get("confidence", 0)
+        conf_ok = conf >= cfg.min_confidence
+        valid = reason is None and navi is not None and conf_ok
+        rreason = reason if reason else (None if conf_ok else "low_confidence")
+        depth = ping["distance"] / 1000.0 + cfg.draft_m
+
+        if navi is not None and reason is None:
+            # position is reliable -> store sounding (grid filters by confidence)
+            grid.add_point(navi["lat"], navi["lon"], depth, conf)
+
+        csvlog.write(ping, navi, depth, gap, valid, rreason)
+
+        hub.emit({
+            "type": "match",
+            "t": ping["t"],
+            "ping_number": ping.get("ping_number"),
+            "depth": round(depth, 3),
+            "confidence": conf,
+            "valid": valid,
+            "reason": rreason,
+            "lat": navi.get("lat") if navi else None,
+            "lon": navi.get("lon") if navi else None,
+        })
+
+
+def _on_ping_emit(msg: dict):
+    hub.emit(msg)
+    t = msg.get("type")
+    if t == "ping":
+        try:
+            _handle_matches(matcher.add_ping(msg))
+        except Exception:
+            pass
+    elif t == "status":
+        s = msg.get("serial", {})
+        if s.get("connected") and not _conn_state["applied"]:
+            _conn_state["applied"] = True
+            threading.Thread(target=_apply_saved_settings, daemon=True).start()
+        elif not s.get("connected"):
+            _conn_state["applied"] = False
+
+
+def _on_nav_fix(fix: dict):
+    try:
+        _handle_matches(matcher.add_fix(fix))
+    except Exception:
+        pass
+
+
+ping_service = PingService(_on_ping_emit)
+
+# saved-settings apply-on-connect bookkeeping
+_conn_state = {"applied": False}
+
+# map of sonar setting key -> config persistence key
+SONAR_SAVE_MAP = {
+    "speed_of_sound": "sonar_speed_of_sound",
+    "ping_interval": "sonar_ping_interval",
+    "gain_setting": "sonar_gain_setting",
+    "mode_auto": "sonar_mode_auto",
+    "ping_enable": "sonar_ping_enable",
+}
+
+
+def _persist_sonar_setting(key: str, value):
+    """Store a successfully-applied sonar setting so it survives restarts."""
+    if key == "range" and isinstance(value, dict):
+        cfg.update({"sonar_scan_start": int(value["scan_start"]),
+                    "sonar_scan_length": int(value["scan_length"])})
+    elif key in SONAR_SAVE_MAP:
+        try:
+            cfg.update({SONAR_SAVE_MAP[key]: int(value)})
+        except (TypeError, ValueError):
+            pass
+
+
+def _apply_saved_settings():
+    """Re-apply persisted sonar settings after a (re)connection."""
+    c = cfg.to_dict()
+    if not c.get("apply_saved_on_connect", True):
+        return
+    time.sleep(0.5)   # let the device settle after initialize()
+    auto = c.get("sonar_mode_auto")
+    if auto is not None:
+        ping_service.command("set", key="mode_auto", value=int(auto))
+    if not auto:  # gain/range only meaningful in manual mode
+        if c.get("sonar_gain_setting") is not None:
+            ping_service.command("set", key="gain_setting",
+                                 value=int(c["sonar_gain_setting"]))
+        if c.get("sonar_scan_start") is not None and c.get("sonar_scan_length") is not None:
+            ping_service.command("set", key="range",
+                                 value={"scan_start": int(c["sonar_scan_start"]),
+                                        "scan_length": int(c["sonar_scan_length"])})
+    if c.get("sonar_speed_of_sound") is not None:
+        ping_service.command("set", key="speed_of_sound",
+                             value=int(c["sonar_speed_of_sound"]))
+    if c.get("sonar_ping_interval") is not None:
+        ping_service.command("set", key="ping_interval",
+                             value=int(c["sonar_ping_interval"]))
+    if c.get("sonar_ping_enable") is not None:
+        ping_service.command("set", key="ping_enable",
+                             value=int(c["sonar_ping_enable"]))
+    hub.emit(_status())
+
+
+# ────────────────────────────────────────────────────────────────────────
+# App
+# ────────────────────────────────────────────────────────────────────────
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    hub.attach(asyncio.get_running_loop())
+    broadcaster = asyncio.create_task(hub.run())
+
+    c = cfg.to_dict()
+    nav.start(mode=c.get("nav_mode", "sim"),
+              protocol=c.get("nav_protocol", "udp"),
+              host=c.get("nav_host", "0.0.0.0"),
+              port=int(c.get("nav_port", 9000)))
+
+    auto_port = os.environ.get("SONAR_PORT")
+    if os.environ.get("PING_SIMULATOR") == "1":
+        auto_port = "SIM"
+    if auto_port:
+        ping_service.connect(auto_port, int(os.environ.get("SONAR_BAUD", "115200")))
+
+    yield
+
+    ping_service.disconnect()
+    nav.stop()
+    csvlog.stop()
+    tiles.close()
+    broadcaster.cancel()
+
+
+app = FastAPI(title="SonarViewer", lifespan=lifespan)
+
+
+def _status() -> dict:
+    return {
+        "type": "status",
+        "serial": {"connected": ping_service.connected,
+                   "port": ping_service.port,
+                   "baud": ping_service.baud,
+                   "info": ping_service.info,
+                   "simulator": (ping_service.port or "").upper() == "SIM"},
+        "nav": nav.stats(),
+        "recording": csvlog.status(),
+        "config": cfg.to_dict(),
+    }
+
+
+# -- websocket -------------------------------------------------------------
+@app.websocket("/ws")
+async def ws_endpoint(ws: WebSocket):
+    await ws.accept()
+    hub.clients.add(ws)
+    try:
+        await ws.send_json(_status())
+        while True:
+            await ws.receive_text()   # keepalive; content ignored
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+    finally:
+        hub.clients.discard(ws)
+
+
+# -- pages / static ----------------------------------------------------------
+@app.get("/")
+def index():
+    return FileResponse(FRONTEND / "index.html")
+
+
+app.mount("/static", StaticFiles(directory=FRONTEND), name="static")
+
+
+# -- connection ---------------------------------------------------------------
+@app.get("/api/ports")
+def api_ports():
+    ports = [{"device": "SIM", "description": "Built-in sonar simulator"}]
+    try:
+        from serial.tools import list_ports
+        for p in list_ports.comports():
+            ports.append({"device": p.device, "description": p.description or ""})
+    except Exception:
+        pass
+    return {"ports": ports}
+
+
+@app.post("/api/connect")
+def api_connect(payload: dict = Body(...)):
+    port = str(payload.get("port", "")).strip()
+    if not port:
+        return JSONResponse({"ok": False, "error": "port required"}, status_code=400)
+    try:
+        baud = int(payload.get("baud", 115200))
+    except (TypeError, ValueError):
+        return JSONResponse({"ok": False, "error": "invalid baud"}, status_code=400)
+    return ping_service.connect(port, baud)
+
+
+@app.post("/api/disconnect")
+def api_disconnect():
+    ping_service.disconnect()
+    hub.emit(_status())
+    return {"ok": True}
+
+
+@app.get("/api/status")
+def api_status():
+    return _status()
+
+
+# -- sonar settings ---------------------------------------------------------------
+@app.get("/api/settings")
+def api_settings_get():
+    res = ping_service.read_all_settings()
+    res["gain_values"] = GAIN_VALUES
+    return res
+
+
+@app.post("/api/settings")
+def api_settings_set(payload: dict = Body(...)):
+    key = payload.get("key")
+    value = payload.get("value")
+    allowed = {"speed_of_sound", "ping_interval", "gain_setting",
+               "mode_auto", "ping_enable", "range"}
+    if key not in allowed:
+        return JSONResponse({"ok": False, "error": f"unknown setting '{key}'"},
+                            status_code=400)
+    res = ping_service.command("set", key=key, value=value)
+    if res.get("ok"):
+        _persist_sonar_setting(key, value)
+    return res
+
+
+@app.post("/api/settings/factory")
+def api_settings_factory():
+    res = ping_service.command("factory")
+    if res.get("ok"):
+        cfg.update({
+            "sonar_mode_auto": 1,
+            "sonar_speed_of_sound": 1_500_000,
+            "sonar_ping_interval": 100,
+            "sonar_ping_enable": 1,
+            "sonar_gain_setting": None,
+            "sonar_scan_start": None,
+            "sonar_scan_length": None,
+        })
+    return res
+
+
+# -- SVS calculator ---------------------------------------------------------------
+@app.post("/api/svs")
+def api_svs(payload: dict = Body(...)):
+    try:
+        return sound_speed(
+            temp_c=float(payload.get("temp_c", 15.0)),
+            salinity_psu=float(payload.get("salinity_psu") or 0.0),
+            depth_m=float(payload.get("depth_m") or 0.0),
+            water_type=payload.get("water_type"),
+        )
+    except (TypeError, ValueError) as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+
+
+@app.get("/api/svs/presets")
+def api_svs_presets():
+    return WATER_PRESETS
+
+
+# -- app config ---------------------------------------------------------------
+@app.get("/api/config")
+def api_config_get():
+    return cfg.to_dict()
+
+
+@app.post("/api/config")
+def api_config_set(payload: dict = Body(...)):
+    changed = cfg.update(payload)
+    grid_keys = {"cell_size_m", "grid_method", "min_confidence", "max_interp_dist_m",
+                 "palette", "scale_min", "scale_max", "grid_opacity"}
+    if grid_keys & set(changed):
+        grid.mark_dirty()
+    if {"match_max_gap_s", "match_timeout_s"} & set(changed):
+        matcher.set_tolerances(cfg.match_max_gap_s, cfg.match_timeout_s)
+    if {"nav_mode", "nav_protocol", "nav_host", "nav_port"} & set(changed):
+        c = cfg.to_dict()
+        nav.start(mode=c["nav_mode"], protocol=c["nav_protocol"],
+                  host=c["nav_host"], port=int(c["nav_port"]))
+    hub.emit(_status())
+    return {"ok": True, "changed": changed, "config": cfg.to_dict()}
+
+
+# -- navigation source --------------------------------------------------------
+@app.get("/api/nav/config")
+def api_nav_config():
+    return nav.config()
+
+
+@app.post("/api/nav/config")
+def api_nav_config_set(payload: dict = Body(...)):
+    patch = {}
+    if "mode" in payload:
+        patch["nav_mode"] = "sim" if payload["mode"] == "sim" else "real"
+    if "protocol" in payload:
+        patch["nav_protocol"] = "tcp" if payload["protocol"] == "tcp" else "udp"
+    if "host" in payload:
+        patch["nav_host"] = str(payload["host"]).strip() or "0.0.0.0"
+    if "port" in payload:
+        try:
+            patch["nav_port"] = int(payload["port"])
+        except (TypeError, ValueError):
+            return JSONResponse({"ok": False, "error": "invalid port"}, status_code=400)
+    cfg.update(patch)
+    c = cfg.to_dict()
+    res = nav.start(mode=c["nav_mode"], protocol=c["nav_protocol"],
+                    host=c["nav_host"], port=int(c["nav_port"]))
+    hub.emit(_status())
+    return {"ok": True, **res, "config": nav.config()}
+
+
+# -- recording ---------------------------------------------------------------
+@app.post("/api/record/start")
+def api_record_start(payload: dict = Body(default={})):
+    directory = payload.get("directory") or cfg.to_dict().get("log_dir")
+    return csvlog.start(payload.get("filename"), directory)
+
+
+@app.post("/api/record/stop")
+def api_record_stop():
+    return csvlog.stop()
+
+
+# -- datagrams (previous logs) -----------------------------------------------
+@app.get("/api/datagrams")
+def api_datagrams(dir: str | None = None):
+    directory = Path(dir) if dir else _log_dir()
+    return {"dir": str(directory), "files": list_datagrams(directory)}
+
+
+@app.post("/api/datagrams/load")
+def api_datagrams_load(payload: dict = Body(...)):
+    p = payload.get("path")
+    if not p:
+        name = payload.get("name")
+        if not name:
+            return JSONResponse({"ok": False, "error": "path or name required"},
+                                status_code=400)
+        p = _log_dir() / Path(name).name
+    return load_datagram(Path(p))
+
+
+# -- XYZ export ---------------------------------------------------------------
+@app.get("/api/export/xyz")
+def api_export_xyz(kind: str = "raw", cell: float | None = None):
+    text = grid.export_xyz(kind=kind, cell=cell)
+    if not text.strip():
+        return JSONResponse({"ok": False, "error": "no soundings to export"},
+                            status_code=404)
+    fname = f"soundings_{kind}_{time.strftime('%Y%m%d_%H%M%S')}.xyz"
+    return Response(content=text, media_type="text/plain",
+                    headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
+# -- map data ---------------------------------------------------------------
+@app.get("/api/track")
+def api_track():
+    return {"track": nav.get_track()}
+
+
+@app.get("/api/grid/meta")
+def api_grid_meta():
+    return grid.meta()
+
+
+@app.get("/api/grid.png")
+def api_grid_png():
+    png = grid.png()
+    if png is None:
+        return Response(status_code=404)
+    return Response(content=png, media_type="image/png",
+                    headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/grid/clear")
+def api_grid_clear():
+    grid.clear()
+    return {"ok": True}
+
+
+# -- tiles ---------------------------------------------------------------
+@app.get("/tiles/{layer}/{z}/{x}/{y}.png")
+def api_tile(layer: str, z: int, x: int, y: int):
+    data, src = tiles.get(layer, z, x, y)
+    if data is None:
+        return Response(status_code=404)
+    return Response(content=data, media_type="image/png",
+                    headers={"Cache-Control": "public, max-age=86400",
+                             "X-Tile-Source": src})
+
+
+@app.get("/api/tile_layers")
+def api_tile_layers():
+    return {k: {"max_zoom": v["max_zoom"]} for k, v in LAYERS.items()}
+
+
+@app.get("/api/palettes")
+def api_palettes():
+    """Palette definitions as CSS-ready stops (position 0..1 + rgb)."""
+    return {name: [{"pos": p, "rgb": list(rgb)} for p, rgb in stops]
+            for name, stops in PALETTES.items()}
