@@ -1,0 +1,4 @@
+/logs
+/tiles_cache
+/.venv
+*.pyc
