@@ -385,16 +385,36 @@
         + (res.total > res.points.length ? `<br><span class="dim">display ↓ ${res.points.length} pts</span>` : "");
       $("xyz-source").value = "file"; updateExportRows();
       App.log(`Datagram loaded: ${res.total} rows (${res.valid} valid).`);
+      App.emit("datagram_echogram", { name: res.name, path: res.path });
     } finally { btn.disabled = false; }
   };
   $("data-unload").onclick = () => {
     datagramLayer.clearLayers(); map.removeLayer(datagramLayer);
     loadedDatagram = null;
     $("data-info").textContent = "none loaded";
+    App.emit("datagram_echogram", null);
     if ($("xyz-source").value === "file") { $("xyz-source").value = "live"; updateExportRows(); }
   };
   $("data-show").onchange = (e) =>
     e.target.checked ? datagramLayer.addTo(map) : map.removeLayer(datagramLayer);
+
+  /* ── echogram playback cursor (ties the centre column to a position) ── */
+  let echoMarker = null;
+  App.on("echo_cursor", (c) => {
+    if (!c) {
+      if (echoMarker) { map.removeLayer(echoMarker); echoMarker = null; }
+      return;
+    }
+    if (!echoMarker) {
+      echoMarker = L.circleMarker([c.lat, c.lon], {
+        radius: 8, color: "#ffcc00", weight: 2,
+        fillColor: "#ffcc00", fillOpacity: 0.35,
+      }).addTo(map);
+    } else {
+      echoMarker.setLatLng([c.lat, c.lon]);
+    }
+    echoMarker.bindTooltip(`${c.depth.toFixed(2)} m`, { permanent: false });
+  });
 
   /* recording status + export prefs (from status broadcast) */
   let exportPrefsInit = false;

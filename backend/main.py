@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .config import AppConfig
-from .csv_logger import CsvLogger, list_datagrams, load_datagram
+from .csv_logger import CsvLogger, list_datagrams, load_datagram, load_echogram
 from .depth_grid import PALETTES, DepthGrid, build_xyz_text, compute_export_rows
 from .nav_listener import NavManager
 from .ping_service import GAIN_VALUES, PingService
@@ -450,6 +450,24 @@ def api_datagrams_load(payload: dict = Body(...)):
     except (TypeError, ValueError):
         max_points = 6000
     return load_datagram(Path(p), max_points=max_points)
+
+
+@app.post("/api/datagrams/echogram")
+def api_datagrams_echogram(payload: dict = Body(...)):
+    """Return per-ping water-column profiles from a datagram for echogram
+    playback (rows must contain the profile_data column)."""
+    p = payload.get("path")
+    if not p:
+        name = payload.get("name")
+        if not name:
+            return JSONResponse({"ok": False, "error": "path or name required"},
+                                status_code=400)
+        p = _log_dir() / Path(name).name
+    path = Path(p)
+    if not path.exists():
+        return JSONResponse({"ok": False, "error": f"file not found: {path}"},
+                            status_code=404)
+    return load_echogram(path)
 
 
 # -- XYZ export ---------------------------------------------------------------

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SonarViewer — Ping1D</title>
 <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css">
-<link rel="stylesheet" href="/static/css/app.css">
+<link rel="stylesheet" href="/static/css/app.css?v=20260713">
 </head>
 <body>
 
@@ -47,13 +47,10 @@
         <span>Echogram</span>
         <span id="depth-readout">— m</span>
         <span class="spacer"></span>
-        <label class="chk">Zoom
-          <select id="wf-zoom" title="Horizontal pixels per ping">
-            <option value="1">1×</option>
-            <option value="2">2×</option>
-            <option value="3">3×</option>
-            <option value="4">4×</option>
-          </select></label>
+        <label class="chk" title="Horizontal resolution (pixels per ping)">Time
+          <input type="range" id="wf-resx" class="wf-res" min="1" max="8" step="1" value="2"></label>
+        <label class="chk" title="Vertical resolution (pixels per metre of depth)">Depth
+          <input type="range" id="wf-resy" class="wf-res" min="10" max="120" step="5" value="35"></label>
         <label class="chk">Time
           <select id="wf-timemode" title="Time axis labels">
             <option value="elapsed">elapsed</option>
@@ -63,6 +60,16 @@
         <button class="mini" id="btn-echo-settings" title="Echogram display settings">Plot</button>
         <button class="mini" id="btn-sonar-settings" title="Sonar settings">&#9881; Sonar</button>
         <button class="mini" id="btn-expand-sonar" title="Expand">&#x2922;</button>
+      </div>
+      <div id="wf-playbar" class="hidden">
+        <span id="wf-pb-name" class="pb-name">Playback</span>
+        <label class="chk">Scroll
+          <input type="range" id="wf-xpan" min="0" max="1000" step="1" value="0"></label>
+        <label class="chk">Depth
+          <input type="range" id="wf-ypan" min="0" max="1000" step="1" value="0"></label>
+        <span id="wf-pb-info" class="pb-info"></span>
+        <span class="spacer"></span>
+        <button class="mini" id="btn-pb-exit" title="Return to live echogram">Exit playback</button>
       </div>
       <div id="wf-wrap">
         <div id="wf-row">
@@ -431,10 +438,10 @@
 </div>
 
 <script src="/static/vendor/leaflet/leaflet.js"></script>
-<script src="/static/js/app.js"></script>
-<script src="/static/js/panel.js"></script>
-<script src="/static/js/waterfall.js"></script>
-<script src="/static/js/settings.js"></script>
-<script src="/static/js/map.js"></script>
+<script src="/static/js/app.js?v=20260713"></script>
+<script src="/static/js/panel.js?v=20260713"></script>
+<script src="/static/js/waterfall.js?v=20260713"></script>
+<script src="/static/js/settings.js?v=20260713"></script>
+<script src="/static/js/map.js?v=20260713"></script>
 </body>
 </html>

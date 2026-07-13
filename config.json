@@ -29,6 +29,8 @@
   "echo_palette": "sonar",
   "echo_gain": 1.0,
   "echo_black_level": 0,
+  "echo_res_x": 8,
+  "echo_res_y": 20,
   "export_source": "file",
   "export_kind": "grid",
   "export_cell_m": 1.0,

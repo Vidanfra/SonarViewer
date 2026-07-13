@@ -174,3 +174,66 @@ def load_datagram(path: Path, max_points: int = 20000) -> dict:
     return {"ok": True, "name": path.name, "path": str(path), "total": total,
             "valid": valid_n, "points": pts}
 
+
+def _parse_iso(s: str):
+    """Parse an ISO-8601 UTC timestamp back to epoch seconds; None on failure."""
+    if not s:
+        return None
+    try:
+        s = s.replace("Z", "+00:00")
+        return datetime.fromisoformat(s).timestamp()
+    except Exception:
+        return None
+
+
+def load_echogram(path: Path, max_pings: int = 200000) -> dict:
+    """Read a datagram CSV and return the per-ping water-column profiles for
+    echogram playback. Only rows that carry a non-empty `profile_data` column
+    are included. Each ping keeps its scan window, sounding, confidence and
+    (when available) nav position so the echogram can be tied to the map."""
+    import csv as _csv
+    path = Path(path)
+    pings = []
+    try:
+        with open(path, "r", newline="", encoding="utf-8") as fh:
+            reader = _csv.DictReader(fh)
+            if "profile_data" not in (reader.fieldnames or []):
+                return {"ok": False, "error": "datagram has no profile_data column",
+                        "name": path.name, "path": str(path), "count": 0, "pings": []}
+            for r in reader:
+                raw = (r.get("profile_data") or "").strip()
+                if not raw:
+                    continue
+                try:
+                    prof = [int(x) for x in raw.split()]
+                except Exception:
+                    continue
+                if not prof:
+                    continue
+                lat = r.get("lat")
+                lon = r.get("lon")
+                try:
+                    latf = float(lat) if lat else None
+                    lonf = float(lon) if lon else None
+                except Exception:
+                    latf = lonf = None
+                pings.append({
+                    "t": _parse_iso(r.get("utc_ping")),
+                    "scan_start": int(float(r.get("scan_start_mm") or 0)),
+                    "scan_length": int(float(r.get("scan_length_mm") or 0)),
+                    "distance": int(float(r.get("distance_mm") or 0)),
+                    "confidence": int(float(r.get("confidence_pct") or 0)),
+                    "lat": latf, "lon": lonf,
+                    "valid": str(r.get("valid")).strip() in ("1", "True", "true"),
+                    "profile": prof,
+                })
+                if len(pings) >= max_pings:
+                    break
+    except Exception as e:
+        return {"ok": False, "error": str(e), "name": path.name,
+                "path": str(path), "count": 0, "pings": []}
+
+    return {"ok": True, "name": path.name, "path": str(path),
+            "count": len(pings), "pings": pings}
+
+

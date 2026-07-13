@@ -93,6 +93,20 @@ main { flex: 1; display: flex; min-height: 0; }
 .wf-spacer-r { flex: 0 0 130px; }
 #wf-time { flex: 1; height: 20px; min-width: 0; }
 .pane-head select { padding: 2px 4px; font-size: 12px; }
+.wf-res { width: 74px; vertical-align: middle; }
+
+/* echogram playback bar */
+#wf-playbar {
+  display: flex; align-items: center; gap: 12px; flex: 0 0 auto;
+  padding: 4px 10px; background: #10161d;
+  border-bottom: 1px solid var(--border); font-weight: 400;
+}
+#wf-playbar .chk { flex: 1 1 auto; }
+#wf-playbar .chk input[type=range] { flex: 1; min-width: 60px; }
+#wf-playbar .pb-name { font-weight: 700; color: var(--accent); flex: 0 0 auto;
+  max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#wf-playbar .pb-info { color: var(--muted); font: 11px Consolas, monospace;
+  flex: 0 0 auto; }
 
 /* ── map ─────────────────────────────────────────────── */
 #map-wrap { flex: 1; position: relative; min-height: 0; }
