@@ -322,10 +322,14 @@
   };
 
   /* ── previous datagrams ────────────────────────────── */
+  let loadedDatagram = null;   // {name, path, total, valid}
+  const shortPath = (p, n = 44) => (!p ? "" : (p.length > n ? "…" + p.slice(-n) : p));
+
   async function listDatagrams() {
     try {
       const d = await App.api("/api/datagrams");
       const sel = $("data-file");
+      const prev = sel.value;
       sel.innerHTML = "";
       if (!d.files.length) {
         const o = document.createElement("option");
@@ -338,43 +342,133 @@
         o.textContent = `${f.name}  (${(f.size / 1024).toFixed(0)} kB)`;
         sel.appendChild(o);
       }
-      $("data-info").textContent = `Folder: ${d.dir}`;
-    } catch (e) { $("data-info").textContent = "list failed"; }
+      if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+    } catch (e) { /* ignore */ }
   }
   $("data-refresh").onclick = listDatagrams;
 
+  /* chunked marker rendering so a big datagram never freezes the GUI */
+  function renderPointsChunked(points, showRej) {
+    datagramLayer.clearLayers();
+    let i = 0;
+    const CHUNK = 800;
+    (function step() {
+      const end = Math.min(points.length, i + CHUNK);
+      for (; i < end; i++) {
+        const p = points[i];
+        if (!p.valid && !showRej) continue;
+        const c = p.valid
+          ? L.circleMarker([p.lat, p.lon], { radius: 3, weight: 0, fillOpacity: 0.85, fillColor: colorFor(p.depth) })
+          : L.circleMarker([p.lat, p.lon], { radius: 2, weight: 1, color: "#777", fillOpacity: 0.5 });
+        c.bindTooltip(`${p.depth.toFixed(2)} m (${p.confidence}%)${p.valid ? "" : " · rejected"}`);
+        datagramLayer.addLayer(c);
+      }
+      if (i < points.length) requestAnimationFrame(step);
+    })();
+  }
+
   $("data-load").onclick = async () => {
     const name = $("data-file").value;
-    if (!name) return;
-    App.log(`Loading datagram ${name}...`);
-    const res = await App.api("/api/datagrams/load", "POST", { name });
-    if (!res.ok) { App.log(`Load failed: ${res.error}`, true); return; }
-    datagramLayer.clearLayers();
-    for (const p of res.points) {
-      if (!p.valid && !$("gc-showrej").checked) continue;
-      const c = p.valid
-        ? L.circleMarker([p.lat, p.lon], { radius: 3, weight: 0, fillOpacity: 0.85, fillColor: colorFor(p.depth) })
-        : L.circleMarker([p.lat, p.lon], { radius: 2, weight: 1, color: "#777", fillOpacity: 0.5 });
-      c.bindTooltip(`${p.depth.toFixed(2)} m (${p.confidence}%)${p.valid ? "" : " · rejected"}`);
-      datagramLayer.addLayer(c);
-    }
-    if ($("data-show").checked) datagramLayer.addTo(map);
-    try { map.fitBounds(datagramLayer.getBounds(), { maxZoom: 18, padding: [30, 30] }); } catch (e) {}
-    $("data-info").textContent = `${res.name}: ${res.points.length} shown / ${res.total} rows (${res.valid} valid)`;
-    App.log(`Datagram loaded: ${res.total} rows.`);
+    if (!name) { App.log("Select a datagram first.", true); return; }
+    const btn = $("data-load"); btn.disabled = true;
+    $("data-info").textContent = `Loading ${name}…`;
+    try {
+      const res = await App.api("/api/datagrams/load", "POST", { name, max_points: 6000 });
+      if (!res.ok) { App.log(`Load failed: ${res.error}`, true); $("data-info").textContent = "load failed"; return; }
+      loadedDatagram = { name: res.name, path: res.path, total: res.total, valid: res.valid };
+      renderPointsChunked(res.points, $("gc-showrej").checked);
+      if ($("data-show").checked) datagramLayer.addTo(map);
+      try { map.fitBounds(datagramLayer.getBounds(), { maxZoom: 18, padding: [30, 30] }); } catch (e) {}
+      $("data-info").innerHTML =
+        `<b>${res.name}</b> — ${res.valid}/${res.total} valid`
+        + `<br><span class="dim">${shortPath(res.path)}</span>`
+        + (res.total > res.points.length ? `<br><span class="dim">display ↓ ${res.points.length} pts</span>` : "");
+      $("xyz-source").value = "file"; updateExportRows();
+      App.log(`Datagram loaded: ${res.total} rows (${res.valid} valid).`);
+    } finally { btn.disabled = false; }
+  };
+  $("data-unload").onclick = () => {
+    datagramLayer.clearLayers(); map.removeLayer(datagramLayer);
+    loadedDatagram = null;
+    $("data-info").textContent = "none loaded";
+    if ($("xyz-source").value === "file") { $("xyz-source").value = "live"; updateExportRows(); }
   };
   $("data-show").onchange = (e) =>
     e.target.checked ? datagramLayer.addTo(map) : map.removeLayer(datagramLayer);
 
+  /* recording status + export prefs (from status broadcast) */
+  let exportPrefsInit = false;
+  App.on("_status_applied", (st) => {
+    const r = st.recording || {};
+    const el = $("dp-rec");
+    if (el) el.innerHTML = r.active
+      ? `<span class="rec-dot">●</span> <b>${(r.file || "").split(/[\\/]/).pop()}</b> — ${r.rows} rows`
+        + `<br><span class="dim">${shortPath(r.file)}</span>`
+      : "not recording";
+    const c = st.config;
+    if (c && !exportPrefsInit) {
+      exportPrefsInit = true;
+      if (c.export_source) $("xyz-source").value = c.export_source === "file" && !loadedDatagram ? "live" : c.export_source;
+      if (c.export_kind) $("xyz-kind").value = c.export_kind;
+      if (c.export_cell_m != null) $("xyz-cell").value = c.export_cell_m;
+      if (c.export_crs) $("xyz-crs").value = c.export_crs;
+      if (c.export_epsg != null) $("xyz-epsg").value = c.export_epsg;
+      if (c.export_depth_sign) $("xyz-sign").value = c.export_depth_sign;
+      updateExportRows();
+    }
+  });
+
   /* ── XYZ export ────────────────────────────────────── */
-  $("xyz-export").onclick = () => {
+  function updateExportRows() {
+    $("xyz-cell-row").classList.toggle("hidden", $("xyz-kind").value !== "grid");
+    $("xyz-epsg-row").classList.toggle("hidden", $("xyz-crs").value !== "epsg");
+  }
+  $("xyz-kind").onchange = updateExportRows;
+  $("xyz-crs").onchange = updateExportRows;
+  $("xyz-source").onchange = () => {
+    if ($("xyz-source").value === "file" && !loadedDatagram)
+      App.log("No datagram loaded — load one first, or export the live survey.", true);
+  };
+
+  $("xyz-export").onclick = async () => {
+    const source = $("xyz-source").value;
+    if (source === "file" && !loadedDatagram) {
+      App.log("No datagram loaded — load one or choose Live survey.", true);
+      $("xyz-info").textContent = "no datagram loaded"; return;
+    }
     const kind = $("xyz-kind").value;
-    let url = `/api/export/xyz?kind=${kind}`;
-    if (kind === "grid") url += `&cell=${parseFloat($("xyz-cell").value) || 2}`;
-    const a = document.createElement("a");
-    a.href = url; a.download = "";
-    document.body.appendChild(a); a.click(); a.remove();
-    App.log(`Exporting ${kind} XYZ...`);
+    const params = new URLSearchParams({
+      source, kind, crs: $("xyz-crs").value,
+      cell: parseFloat($("xyz-cell").value) || 2,
+      epsg: parseInt($("xyz-epsg").value, 10) || 25830,
+      depth_sign: $("xyz-sign").value,
+    });
+    if (source === "file") {
+      params.set("name", loadedDatagram.name);
+      if (loadedDatagram.path) params.set("fpath", loadedDatagram.path);
+    }
+    const btn = $("xyz-export"); btn.disabled = true;
+    $("xyz-info").textContent = "Exporting…";
+    try {
+      const resp = await fetch(`/api/export/xyz?${params}`);
+      if (!resp.ok) {
+        let m = resp.statusText;
+        try { m = (await resp.json()).error || m; } catch (e) {}
+        App.log(`Export failed: ${m}`, true); $("xyz-info").textContent = `failed: ${m}`; return;
+      }
+      const blob = await resp.blob();
+      const cd = resp.headers.get("Content-Disposition") || "";
+      const mm = cd.match(/filename="?([^"]+)"?/);
+      const fname = mm ? mm[1] : "export.xyz";
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob); a.download = fname;
+      document.body.appendChild(a); a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+      $("xyz-info").textContent = `Exported ${fname} (${(blob.size / 1024).toFixed(0)} kB, ${source})`;
+      App.log(`Exported ${fname} from ${source === "file" ? "loaded datagram" : "live survey"}.`);
+    } catch (e) {
+      App.log(`Export error: ${e}`, true); $("xyz-info").textContent = "error";
+    } finally { btn.disabled = false; }
   };
 
   loadPalettes();

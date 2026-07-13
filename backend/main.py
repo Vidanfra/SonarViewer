@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import AppConfig
 from .csv_logger import CsvLogger, list_datagrams, load_datagram
-from .depth_grid import PALETTES, DepthGrid
+from .depth_grid import PALETTES, DepthGrid, build_xyz_text, compute_export_rows
 from .nav_listener import NavManager
 from .ping_service import GAIN_VALUES, PingService
 from .svs import WATER_PRESETS, sound_speed
@@ -445,17 +445,68 @@ def api_datagrams_load(payload: dict = Body(...)):
             return JSONResponse({"ok": False, "error": "path or name required"},
                                 status_code=400)
         p = _log_dir() / Path(name).name
-    return load_datagram(Path(p))
+    try:
+        max_points = int(payload.get("max_points", 6000))
+    except (TypeError, ValueError):
+        max_points = 6000
+    return load_datagram(Path(p), max_points=max_points)
 
 
 # -- XYZ export ---------------------------------------------------------------
 @app.get("/api/export/xyz")
-def api_export_xyz(kind: str = "raw", cell: float | None = None):
-    text = grid.export_xyz(kind=kind, cell=cell)
+def api_export_xyz(source: str = "live", name: str | None = None,
+                   fpath: str | None = None,
+                   kind: str = "grid", cell: float | None = None,
+                   crs: str = "utm", epsg: int = 25830, depth_sign: str = "down"):
+    """Export soundings to XYZ. source=live uses the accumulating survey grid;
+    source=file exports a specific previously-logged datagram CSV (by full
+    `fpath`, or by `name` resolved against the current log folder)."""
+    import numpy as np
+
+    # persist the chosen export preferences
+    cfg.update({"export_source": source, "export_kind": kind,
+                "export_cell_m": float(cell) if cell else cfg.to_dict()["export_cell_m"],
+                "export_crs": crs, "export_epsg": int(epsg),
+                "export_depth_sign": depth_sign})
+    c = cfg.to_dict()
+
+    if source == "file":
+        if fpath:
+            path = Path(fpath)
+        elif name:
+            path = _log_dir() / Path(name).name
+        else:
+            return JSONResponse({"ok": False, "error": "datagram path/name required"},
+                                status_code=400)
+        if not path.exists():
+            return JSONResponse({"ok": False, "error": f"file not found: {path}"},
+                                status_code=404)
+        data = load_datagram(path, max_points=10_000_000)
+        if not data.get("ok"):
+            return JSONResponse({"ok": False, "error": data.get("error", "load failed")},
+                                status_code=404)
+        pts = [p for p in data["points"] if p.get("valid")]
+        if not pts:
+            return JSONResponse({"ok": False, "error": "no valid soundings in datagram"},
+                                status_code=404)
+        lat = np.array([p["lat"] for p in pts], dtype=float)
+        lon = np.array([p["lon"] for p in pts], dtype=float)
+        depth = np.array([p["depth"] for p in pts], dtype=float)
+        conf = np.array([p["confidence"] for p in pts], dtype=float)
+        elat, elon, edepth = compute_export_rows(lat, lon, depth, conf, c, kind, cell)
+        src_label = f"datagram file: {path.name} ({len(pts)} valid soundings)"
+        # name the export after the source datagram, not the current time
+        fname = f"{path.stem}_{kind}.xyz"
+    else:
+        elat, elon, edepth = grid.export_rows(kind=kind, cell=cell)
+        src_label = "live survey"
+        fname = f"survey_{kind}_{time.strftime('%Y%m%d_%H%M%S')}.xyz"
+
+    text = build_xyz_text(elat, elon, edepth, c, kind, crs, int(epsg),
+                          depth_sign, source_label=src_label)
     if not text.strip():
         return JSONResponse({"ok": False, "error": "no soundings to export"},
                             status_code=404)
-    fname = f"soundings_{kind}_{time.strftime('%Y%m%d_%H%M%S')}.xyz"
     return Response(content=text, media_type="text/plain",
                     headers={"Content-Disposition": f'attachment; filename="{fname}"'})
 

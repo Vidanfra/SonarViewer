@@ -161,6 +161,6 @@ def load_datagram(path: Path, max_points: int = 20000) -> dict:
     if total > max_points:
         step = total // max_points + 1
         pts = pts[::step]
-    return {"ok": True, "name": path.name, "total": total,
+    return {"ok": True, "name": path.name, "path": str(path), "total": total,
             "valid": valid_n, "points": pts}
 

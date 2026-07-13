@@ -66,6 +66,166 @@ def _colormap(norm: np.ndarray, palette: str = DEFAULT_PALETTE,
     return np.dstack([r, g, b, a]).astype(np.uint8)
 
 
+# ── local ENU projection helpers (WGS84 lat/lon <-> local metres) ──────────
+def project_local(lat, lon, origin):
+    la0, lo0 = origin
+    x = (np.asarray(lon) - lo0) * 111_320.0 * math.cos(math.radians(la0))
+    y = (np.asarray(lat) - la0) * 110_540.0
+    return x, y
+
+
+def unproject_local(x, y, origin):
+    la0, lo0 = origin
+    lat = la0 + np.asarray(y) / 110_540.0
+    lon = lo0 + np.asarray(x) / (111_320.0 * math.cos(math.radians(la0)))
+    return lat, lon
+
+
+def utm_epsg_for(lat, lon):
+    """Return the WGS84 UTM EPSG code covering the given position."""
+    zone = int((lon + 180.0) / 6.0) + 1
+    return (32600 if lat >= 0 else 32700) + zone
+
+
+def interpolate_grid(used: np.ndarray, cfg: dict, cell_override=None):
+    """used: Nx>=3 array of [x, y, depth(, conf)] in local metres.
+    Bins into cells, interpolates onto a regular grid, masks far cells.
+    Returns dict with gx, gy, X, Y, Z, cells, cd, cs, method (or None)."""
+    x, y, d = used[:, 0], used[:, 1], used[:, 2]
+    xmin, xmax = float(x.min()), float(x.max())
+    ymin, ymax = float(y.min()), float(y.max())
+    cell = max(0.1, float(cell_override if cell_override else cfg["cell_size_m"]))
+    extent = max(xmax - xmin, ymax - ymin, cell)
+    cs = max(cell, extent / MAX_GRID_CELLS)
+
+    ix = np.floor((x - xmin) / cs).astype(np.int64)
+    iy = np.floor((y - ymin) / cs).astype(np.int64)
+    key = ix * 1_000_000 + iy
+    order = np.argsort(key)
+    key_s = key[order]
+    uq, start = np.unique(key_s, return_index=True)
+    sums = np.add.reduceat(d[order], start)
+    counts = np.diff(np.append(start, len(key_s)))
+    cd = sums / counts
+    cx = (uq // 1_000_000).astype(float) * cs + xmin + cs / 2
+    cy = (uq % 1_000_000).astype(float) * cs + ymin + cs / 2
+    cells = np.c_[cx, cy]
+
+    pad = cs * 2
+    gx = np.arange(xmin - pad, xmax + pad + cs, cs)
+    gy = np.arange(ymin - pad, ymax + pad + cs, cs)
+    X, Y = np.meshgrid(gx, gy)
+    gpts = np.c_[X.ravel(), Y.ravel()]
+
+    method = str(cfg["grid_method"]).lower()
+    if method not in ("nearest", "linear", "cubic", "idw"):
+        method = "linear"
+    eff_method = method
+    if method in ("linear", "cubic") and len(cells) < 4:
+        eff_method = "nearest"
+
+    if eff_method == "idw":
+        tree = cKDTree(cells)
+        k = min(8, len(cells))
+        dist, idx = tree.query(gpts, k=k)
+        if k == 1:
+            dist = dist[:, None]
+            idx = idx[:, None]
+        w = 1.0 / np.maximum(dist, 1e-6) ** 2
+        Z = (w * cd[idx]).sum(axis=1) / w.sum(axis=1)
+        Z = Z.reshape(X.shape)
+    else:
+        try:
+            Z = griddata(cells, cd, (X, Y), method=eff_method)
+        except Exception:
+            eff_method = "nearest"
+            Z = griddata(cells, cd, (X, Y), method="nearest")
+        if eff_method != "nearest":
+            Zn = griddata(cells, cd, (X, Y), method="nearest")
+            Z = np.where(np.isfinite(Z), Z, Zn)
+
+    tree = cKDTree(cells)
+    dmask, _ = tree.query(gpts, k=1)
+    Z[dmask.reshape(X.shape) > float(cfg["max_interp_dist_m"])] = np.nan
+
+    return {"gx": gx, "gy": gy, "X": X, "Y": Y, "Z": Z,
+            "cells": cells, "cd": cd, "cs": cs, "method": eff_method}
+
+
+def compute_export_rows(lat, lon, depth, conf, cfg, kind, cell):
+    """Given raw soundings (arrays), return (lat, lon, depth) rows to export.
+    kind='raw'  -> soundings passing the confidence filter.
+    kind='grid' -> regular interpolated grid node centres (finite cells)."""
+    lat = np.asarray(lat, dtype=float)
+    lon = np.asarray(lon, dtype=float)
+    depth = np.asarray(depth, dtype=float)
+    conf = np.asarray(conf, dtype=float)
+    keep = conf >= float(cfg["min_confidence"])
+    lat, lon, depth = lat[keep], lon[keep], depth[keep]
+    if len(lat) == 0:
+        return np.array([]), np.array([]), np.array([])
+
+    if kind != "grid":
+        return lat, lon, depth
+
+    origin = (float(lat[0]), float(lon[0]))
+    x, y = project_local(lat, lon, origin)
+    used = np.c_[x, y, depth]
+    g = interpolate_grid(used, cfg, cell_override=cell)
+    if g is None:
+        return np.array([]), np.array([]), np.array([])
+    X, Y, Z = g["X"], g["Y"], g["Z"]
+    xr, yr, zr = X.ravel(), Y.ravel(), Z.ravel()
+    fin = np.isfinite(zr)
+    glat, glon = unproject_local(xr[fin], yr[fin], origin)
+    return np.asarray(glat), np.asarray(glon), zr[fin]
+
+
+def reproject_rows(lat, lon, crs: str, epsg):
+    """Return (X, Y, crs_label, x_name, y_name). crs in utm|geographic|epsg."""
+    lat = np.asarray(lat, dtype=float)
+    lon = np.asarray(lon, dtype=float)
+    if crs == "geographic" or len(lat) == 0:
+        return lon, lat, "EPSG:4326 (WGS84 geographic)", "longitude", "latitude"
+    if crs == "utm":
+        code = utm_epsg_for(float(np.mean(lat)), float(np.mean(lon)))
+    else:
+        code = int(epsg)
+    from pyproj import Transformer
+    tr = Transformer.from_crs(4326, code, always_xy=True)
+    X, Y = tr.transform(lon, lat)
+    return np.asarray(X), np.asarray(Y), f"EPSG:{code}", "easting_m", "northing_m"
+
+
+def build_xyz_text(lat, lon, depth, cfg, kind, crs, epsg, depth_sign, source_label=""):
+    """Format soundings as an XYZ text block with a descriptive header."""
+    if len(lat) == 0:
+        return ""
+    X, Y, crs_label, xn, yn = reproject_rows(lat, lon, crs, epsg)
+    d = np.asarray(depth, dtype=float)
+    if depth_sign == "up":
+        d = -d
+    sign_label = "positive down (depth)" if depth_sign == "down" else "positive up (elevation)"
+    geo = crs == "geographic"
+    header = [
+        "# SonarViewer XYZ export",
+        f"# source: {source_label}",
+        f"# points: {kind}",
+        f"# crs: {crs_label}",
+        f"# columns: {xn} {yn} z",
+        f"# z convention: {sign_label}",
+        f"# count: {len(lat)}",
+    ]
+    lines = header
+    if geo:
+        for xi, yi, zi in zip(X, Y, d):
+            lines.append(f"{xi:.8f} {yi:.8f} {zi:.3f}")
+    else:
+        for xi, yi, zi in zip(X, Y, d):
+            lines.append(f"{xi:.3f} {yi:.3f} {zi:.3f}")
+    return "\n".join(lines) + "\n"
+
+
 class DepthGrid:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -197,97 +357,18 @@ class DepthGrid:
     # -- shared grid interpolation ------------------------------------------
     def _grid_from_points(self, used: np.ndarray, cfg: dict,
                           cell_override: float | None = None):
-        x, y, d = used[:, 0], used[:, 1], used[:, 2]
-        xmin, xmax = float(x.min()), float(x.max())
-        ymin, ymax = float(y.min()), float(y.max())
-        cell = max(0.1, float(cell_override if cell_override else cfg["cell_size_m"]))
-        extent = max(xmax - xmin, ymax - ymin, cell)
-        cs = max(cell, extent / MAX_GRID_CELLS)
-
-        # bin-average soundings into cells (dedups dense track points)
-        ix = np.floor((x - xmin) / cs).astype(np.int64)
-        iy = np.floor((y - ymin) / cs).astype(np.int64)
-        key = ix * 1_000_000 + iy
-        order = np.argsort(key)
-        key_s = key[order]
-        uq, start = np.unique(key_s, return_index=True)
-        sums = np.add.reduceat(d[order], start)
-        counts = np.diff(np.append(start, len(key_s)))
-        cd = sums / counts
-        cx = (uq // 1_000_000).astype(float) * cs + xmin + cs / 2
-        cy = (uq % 1_000_000).astype(float) * cs + ymin + cs / 2
-        cells = np.c_[cx, cy]
-
-        pad = cs * 2
-        gx = np.arange(xmin - pad, xmax + pad + cs, cs)
-        gy = np.arange(ymin - pad, ymax + pad + cs, cs)
-        X, Y = np.meshgrid(gx, gy)
-        gpts = np.c_[X.ravel(), Y.ravel()]
-
-        method = str(cfg["grid_method"]).lower()
-        if method not in ("nearest", "linear", "cubic", "idw"):
-            method = "linear"
-        eff_method = method
-        if method in ("linear", "cubic") and len(cells) < 4:
-            eff_method = "nearest"
-
-        if eff_method == "idw":
-            tree = cKDTree(cells)
-            k = min(8, len(cells))
-            dist, idx = tree.query(gpts, k=k)
-            if k == 1:
-                dist = dist[:, None]
-                idx = idx[:, None]
-            w = 1.0 / np.maximum(dist, 1e-6) ** 2
-            Z = (w * cd[idx]).sum(axis=1) / w.sum(axis=1)
-            Z = Z.reshape(X.shape)
-        else:
-            try:
-                Z = griddata(cells, cd, (X, Y), method=eff_method)
-            except Exception:
-                eff_method = "nearest"
-                Z = griddata(cells, cd, (X, Y), method="nearest")
-            if eff_method != "nearest":
-                Zn = griddata(cells, cd, (X, Y), method="nearest")
-                Z = np.where(np.isfinite(Z), Z, Zn)
-
-        tree = cKDTree(cells)
-        dmask, _ = tree.query(gpts, k=1)
-        Z[dmask.reshape(X.shape) > float(cfg["max_interp_dist_m"])] = np.nan
-
-        return {"gx": gx, "gy": gy, "X": X, "Y": Y, "Z": Z,
-                "cells": cells, "cd": cd, "cs": cs, "method": eff_method}
+        return interpolate_grid(used, cfg, cell_override)
 
     # -- XYZ export ----------------------------------------------------------
-    def export_xyz(self, kind: str = "raw", cell: float | None = None) -> str:
-        """Return an XYZ text block ('lon lat depth').
-        kind='raw'  -> every valid (min-confidence) sounding, irregular.
-        kind='grid' -> regular interpolated grid sampled at `cell` metres.
-        """
+    def export_rows(self, kind: str = "raw", cell: float | None = None):
+        """Return (lat, lon, depth) arrays for the LIVE survey soundings.
+        kind='raw' -> valid soundings; kind='grid' -> interpolated grid nodes."""
         with self._lock:
             pts = np.array(self._pts, dtype=float) if self._pts else np.empty((0, 4))
             cfg = self.cfg.to_dict()
             origin = self.origin
         if len(pts) == 0 or origin is None:
-            return ""
-        used = pts[pts[:, 3] >= float(cfg["min_confidence"])]
-        if len(used) == 0:
-            return ""
-
-        lines = []
-        if kind == "grid":
-            g = self._grid_from_points(used, cfg, cell_override=cell)
-            if g is None:
-                return ""
-            X, Y, Z = g["X"], g["Y"], g["Z"]
-            xr, yr, zr = X.ravel(), Y.ravel(), Z.ravel()
-            fin = np.isfinite(zr)
-            for xi, yi, zi in zip(xr[fin], yr[fin], zr[fin]):
-                lat, lon = self._to_ll(xi, yi)
-                lines.append(f"{lon:.8f} {lat:.8f} {zi:.3f}")
-        else:  # raw irregular soundings
-            for xi, yi, di, _c in used:
-                lat, lon = self._to_ll(xi, yi)
-                lines.append(f"{lon:.8f} {lat:.8f} {di:.3f}")
-        return "\n".join(lines) + "\n"
+            return np.array([]), np.array([]), np.array([])
+        lat, lon = unproject_local(pts[:, 0], pts[:, 1], origin)
+        return compute_export_rows(lat, lon, pts[:, 2], pts[:, 3], cfg, kind, cell)
 

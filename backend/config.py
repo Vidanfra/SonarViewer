@@ -39,6 +39,13 @@ DEFAULTS = {
     # Echogram display
     "echo_px_per_ping": 1,          # horizontal pixels advanced per ping
     "echo_time_mode": "elapsed",    # elapsed | clock
+    # XYZ export preferences
+    "export_source": "live",        # live | file
+    "export_kind": "grid",          # grid | raw
+    "export_cell_m": 2.0,
+    "export_crs": "utm",            # utm | geographic | epsg
+    "export_epsg": 25830,           # used when export_crs == 'epsg'
+    "export_depth_sign": "down",    # down (depth) | up (elevation)
 }
 
 

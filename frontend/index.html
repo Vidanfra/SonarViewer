@@ -143,24 +143,55 @@
 
         <div id="data-cfg" class="mapcfg hidden">
           <h4>Datagrams &amp; export</h4>
-          <label>Previous datagram
-            <select id="data-file"></select></label>
-          <div class="row">
-            <button id="data-refresh" class="mini">&#8635; List</button>
-            <button id="data-load" class="primary mini">Load on map</button>
+
+          <div class="datasec">
+            <div class="datasec-h">&#9679; Recording (live)</div>
+            <div id="dp-rec" class="pathline muted small">not recording</div>
           </div>
-          <label class="chk"><input type="checkbox" id="data-show" checked> Show loaded datagram</label>
-          <div id="data-info" class="muted small"></div>
-          <hr>
-          <h4>Export XYZ</h4>
-          <label>Points
-            <select id="xyz-kind">
-              <option value="raw">Raw soundings (irregular)</option>
-              <option value="grid">Interpolated grid (regular)</option>
-            </select></label>
-          <label>Grid cell (m)
-            <input type="number" id="xyz-cell" min="0.1" step="0.5" value="2.0"></label>
-          <div class="row"><button id="xyz-export" class="primary">Export .xyz</button></div>
+
+          <div class="datasec">
+            <div class="datasec-h">Loaded datagram</div>
+            <label>File
+              <select id="data-file"></select></label>
+            <div class="row">
+              <button id="data-refresh" class="mini">&#8635; List</button>
+              <button id="data-load" class="primary mini">Load</button>
+              <button id="data-unload" class="mini">Clear</button>
+            </div>
+            <label class="chk"><input type="checkbox" id="data-show" checked> Show on map</label>
+            <div id="data-info" class="pathline muted small">none loaded</div>
+          </div>
+
+          <div class="datasec">
+            <div class="datasec-h">Export XYZ</div>
+            <label>Source
+              <select id="xyz-source">
+                <option value="live">Live survey</option>
+                <option value="file">Loaded datagram</option>
+              </select></label>
+            <label>Points
+              <select id="xyz-kind">
+                <option value="grid">Interpolated grid</option>
+                <option value="raw">Raw soundings</option>
+              </select></label>
+            <label id="xyz-cell-row">Grid cell (m)
+              <input type="number" id="xyz-cell" min="0.1" step="0.5" value="2.0"></label>
+            <label>Coordinates
+              <select id="xyz-crs">
+                <option value="utm">UTM · WGS84 (E,N m)</option>
+                <option value="geographic">Geographic lon/lat (deg)</option>
+                <option value="epsg">Custom EPSG…</option>
+              </select></label>
+            <label id="xyz-epsg-row" class="hidden">EPSG code
+              <input type="number" id="xyz-epsg" min="1024" max="32767" step="1" value="25830"></label>
+            <label>Depth
+              <select id="xyz-sign">
+                <option value="down">Positive down (depth)</option>
+                <option value="up">Positive up (elevation)</option>
+              </select></label>
+            <div class="row"><button id="xyz-export" class="primary">Export .xyz</button></div>
+            <div id="xyz-info" class="muted small"></div>
+          </div>
         </div>
 
         <div id="log-cfg" class="mapcfg hidden">
@@ -174,7 +205,7 @@
             <button id="btn-logdir" class="mini">Save folder</button>
             <button id="btn-record2" class="primary">&#9679; Start / Stop</button>
           </div>
-          <div id="log-info" class="muted small"></div>
+          <div id="log-info" class="pathline muted small"></div>
         </div>
 
         <div id="legend" class="hidden">

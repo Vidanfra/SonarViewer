@@ -112,6 +112,13 @@ main { flex: 1; display: flex; min-height: 0; }
 .mapcfg .row { display: flex; gap: 8px; margin-top: 8px; }
 .mapcfg code { color: var(--accent); }
 .mapcfg .chk { justify-content: flex-start; }
+.datasec { border-top: 1px solid var(--border); padding-top: 8px; margin-top: 10px; }
+.datasec:first-of-type { border-top: none; padding-top: 0; margin-top: 6px; }
+.datasec-h { font-weight: 700; font-size: 12px; color: var(--fg); margin-bottom: 5px;
+  letter-spacing: .02em; }
+.pathline { word-break: break-all; line-height: 1.35; }
+.pathline .dim, .dim { color: #6b7681; font-size: 10px; }
+.rec-dot { color: var(--err); }
 #legend {
   position: absolute; bottom: 22px; right: 8px; z-index: 1000;
   background: rgba(20,24,29,.85); border: 1px solid var(--border);
