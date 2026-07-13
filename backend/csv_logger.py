@@ -12,6 +12,7 @@ COLUMNS = [
     "lat", "lon", "heading_deg", "course_deg", "speed", "altitude_m",
     "roll_deg", "pitch_deg", "nav_source",
     "match_gap_s", "valid", "reject_reason",
+    "profile_data",
 ]
 
 
@@ -28,6 +29,14 @@ def _fmt(v, nd=6):
     if isinstance(v, float):
         return f"{v:.{nd}f}".rstrip("0").rstrip(".")
     return v
+
+
+def _fmt_profile(prof) -> str:
+    """Serialize the water-column profile (0-255 return strengths, near->far)
+    as space-separated integers. Empty string when no profile is present."""
+    if not prof:
+        return ""
+    return " ".join(str(int(v)) for v in prof)
 
 
 class CsvLogger:
@@ -103,6 +112,7 @@ class CsvLogger:
                 _fmt(n.get("roll"), 2), _fmt(n.get("pitch"), 2),
                 n.get("source") or "",
                 _fmt(gap_s, 3), int(bool(valid)), reason or "",
+                _fmt_profile(ping.get("profile")),
             ]
             try:
                 self._writer.writerow(row)
