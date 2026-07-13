@@ -39,6 +39,9 @@ DEFAULTS = {
     # Echogram display
     "echo_px_per_ping": 1,          # horizontal pixels advanced per ping
     "echo_time_mode": "elapsed",    # elapsed | clock
+    "echo_palette": "sonar",        # colour palette: sonar | thermal | viridis | grayscale
+    "echo_gain": 1.0,               # display gain (> 1 brightens faint echoes)
+    "echo_black_level": 0,          # noise floor subtracted before gain (0–200)
     # XYZ export preferences
     "export_source": "live",        # live | file
     "export_kind": "grid",          # grid | raw

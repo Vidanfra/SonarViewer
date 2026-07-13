@@ -17,19 +17,22 @@
 
   /* ── drawer open/close (shared backdrop) ───────────── */
   function openDrawer(id, loader) {
-    ["sonar-drawer", "nav-drawer"].forEach((d) => $(d).classList.toggle("hidden", d !== id));
+    ["sonar-drawer", "nav-drawer", "echo-drawer"].forEach((d) => $(d).classList.toggle("hidden", d !== id));
     $("drawer-backdrop").classList.remove("hidden");
     loader();
   }
   function closeDrawers() {
     $("sonar-drawer").classList.add("hidden");
     $("nav-drawer").classList.add("hidden");
+    $("echo-drawer").classList.add("hidden");
     $("drawer-backdrop").classList.add("hidden");
   }
   $("btn-sonar-settings").onclick = () => openDrawer("sonar-drawer", () => { loadSonar(); loadSonarConfig(); });
   $("btn-nav-settings").onclick = () => openDrawer("nav-drawer", loadNav);
+  $("btn-echo-settings").onclick = () => openDrawer("echo-drawer", () => App.loadEchoDrawer?.());
   $("btn-close-sonar").onclick = closeDrawers;
   $("btn-close-nav").onclick = closeDrawers;
+  $("btn-close-echo").onclick = closeDrawers;
   $("drawer-backdrop").onclick = closeDrawers;
 
   /* ── read sonar device settings ────────────────────── */

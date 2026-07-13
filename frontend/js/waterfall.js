@@ -17,29 +17,52 @@
   colCanvas.width = 1; colCanvas.height = H;
   const colCtx = colCanvas.getContext("2d");
 
-  /* ── colormap LUT (black → deep blue → teal → green → yellow → white) ── */
-  const stops = [
-    [0.00, [2, 4, 14]], [0.15, [8, 48, 107]], [0.35, [24, 100, 160]],
-    [0.55, [16, 140, 90]], [0.75, [252, 216, 82]], [1.00, [255, 255, 255]],
-  ];
+  /* ── colour palettes ───────────────────────────────── */
+  const PALETTES = {
+    sonar: [
+      [0.00, [2, 4, 14]], [0.15, [8, 48, 107]], [0.35, [24, 100, 160]],
+      [0.55, [16, 140, 90]], [0.75, [252, 216, 82]], [1.00, [255, 255, 255]],
+    ],
+    thermal: [
+      [0.00, [2, 2, 10]], [0.20, [60, 15, 110]], [0.40, [180, 30, 30]],
+      [0.60, [220, 110, 20]], [0.80, [250, 200, 40]], [1.00, [255, 255, 255]],
+    ],
+    viridis: [
+      [0.00, [68, 1, 84]], [0.25, [59, 82, 139]], [0.50, [33, 145, 140]],
+      [0.75, [94, 201, 98]], [1.00, [253, 231, 37]],
+    ],
+    grayscale: [
+      [0.00, [5, 7, 10]], [1.00, [255, 255, 255]],
+    ],
+  };
+
   const R = new Uint8Array(256), G = new Uint8Array(256), B = new Uint8Array(256);
-  for (let i = 0; i < 256; i++) {
-    const t = i / 255;
-    let j = 0;
-    while (j < stops.length - 2 && t > stops[j + 1][0]) j++;
-    const [t0, c0] = stops[j], [t1, c1] = stops[j + 1];
-    const f = Math.min(1, Math.max(0, (t - t0) / (t1 - t0)));
-    R[i] = c0[0] + (c1[0] - c0[0]) * f;
-    G[i] = c0[1] + (c1[1] - c0[1]) * f;
-    B[i] = c0[2] + (c1[2] - c0[2]) * f;
+
+  function buildLUT(paletteName) {
+    const stops = PALETTES[paletteName] || PALETTES.sonar;
+    for (let i = 0; i < 256; i++) {
+      const t = i / 255;
+      let j = 0;
+      while (j < stops.length - 2 && t > stops[j + 1][0]) j++;
+      const [t0, c0] = stops[j], [t1, c1] = stops[j + 1];
+      const f = Math.min(1, Math.max(0, (t - t0) / (t1 - t0)));
+      R[i] = c0[0] + (c1[0] - c0[0]) * f;
+      G[i] = c0[1] + (c1[1] - c0[1]) * f;
+      B[i] = c0[2] + (c1[2] - c0[2]) * f;
+    }
   }
 
   let maxDepth = 12;
   let shrinkVotes = 0;
   let colWidth = 1;               // px advanced per ping (zoom)
   let timeMode = "elapsed";       // elapsed | clock
+  let currentPalette = "sonar";
+  let gain = 1.0;                 // display gain (amplifies faint echoes)
+  let blackLevel = 0;             // noise floor subtracted before gain (0–200)
   const times = new Float64Array(W);   // per-column timestamp (s); 0 = empty
   let prefsInit = false;
+
+  buildLUT(currentPalette);
 
   ctx.fillStyle = "#05070a";
   ctx.fillRect(0, 0, W, H);
@@ -130,6 +153,12 @@
     drawTimeAxis();
   }
 
+  /* ── amplitude → display index ─────────────────────── */
+  function scaleAmplitude(raw) {
+    // Subtract noise floor then amplify. Result clamped to 0–255.
+    return Math.min(255, Math.max(0, (raw - blackLevel) * gain)) | 0;
+  }
+
   /* ── per-ping render ───────────────────────────────── */
   function onPing(p) {
     const start = p.scan_start / 1000;
@@ -157,7 +186,8 @@
       const depth = r / H * maxDepth;
       let v = 0;
       if (depth >= start && depth <= end && len > 0) {
-        v = prof[Math.min(n - 1, Math.round((depth - start) / len * (n - 1)))] | 0;
+        const raw = prof[Math.min(n - 1, Math.round((depth - start) / len * (n - 1)))] | 0;
+        v = scaleAmplitude(raw);
       }
       const o = r * 4;
       data[o] = R[v]; data[o + 1] = G[v]; data[o + 2] = B[v]; data[o + 3] = 255;
@@ -192,7 +222,7 @@
       for (let i = 0; i < prof.length; i++) {
         const depth = start + i / (prof.length - 1) * len;
         const y = depth / maxDepth * h;
-        const x = 4 + (prof[i] / 255) * (w - 10);
+        const x = 4 + (scaleAmplitude(prof[i]) / 255) * (w - 10);
         if (i === 0) ascx.moveTo(x, y); else ascx.lineTo(x, y);
       }
       ascx.stroke();
@@ -209,9 +239,62 @@
     ascx.fillText(`${p.confidence}%`, 6, Math.min(h - 4, y + 14));
   }
 
-  /* ── controls ──────────────────────────────────────── */
-  $("wf-zoom").onchange = async (e) => {
-    colWidth = parseInt(e.target.value, 10) || 1;
+  /* ── echo drawer controls ──────────────────────────── */
+  function updateGainDisplay() {
+    $("cur-echo-gain").textContent = gain.toFixed(2) + "×";
+  }
+  function updateBlackDisplay() {
+    $("cur-echo-black").textContent = blackLevel;
+  }
+
+  $("in-echo-palette").onchange = async (e) => {
+    currentPalette = e.target.value;
+    buildLUT(currentPalette);
+    await App.api("/api/config", "POST", { echo_palette: currentPalette });
+  };
+
+  $("in-echo-gain").oninput = (e) => {
+    gain = parseFloat(e.target.value);
+    updateGainDisplay();
+  };
+  $("in-echo-gain").onchange = async (e) => {
+    gain = parseFloat(e.target.value);
+    updateGainDisplay();
+    await App.api("/api/config", "POST", { echo_gain: gain });
+  };
+
+  $("in-echo-black").oninput = (e) => {
+    blackLevel = parseInt(e.target.value, 10);
+    updateBlackDisplay();
+  };
+  $("in-echo-black").onchange = async (e) => {
+    blackLevel = parseInt(e.target.value, 10);
+    updateBlackDisplay();
+    await App.api("/api/config", "POST", { echo_black_level: blackLevel });
+  };
+
+  $("btn-echo-reset").onclick = async () => {
+    gain = 1.0; blackLevel = 0; currentPalette = "sonar";
+    buildLUT(currentPalette);
+    $("in-echo-palette").value = currentPalette;
+    $("in-echo-gain").value = gain;
+    $("in-echo-black").value = blackLevel;
+    updateGainDisplay(); updateBlackDisplay();
+    await App.api("/api/config", "POST", {
+      echo_palette: currentPalette, echo_gain: gain, echo_black_level: blackLevel,
+    });
+  };
+
+  /* exposed so settings.js can refresh the drawer inputs on open */
+  App.loadEchoDrawer = () => {
+    $("in-echo-palette").value = currentPalette;
+    $("in-echo-gain").value = gain;
+    $("in-echo-black").value = blackLevel;
+    updateGainDisplay(); updateBlackDisplay();
+  };
+
+  /* ── zoom / time-mode controls ─────────────────────── */
+  $("wf-zoom").onchange = async (e) => {    colWidth = parseInt(e.target.value, 10) || 1;
     await App.api("/api/config", "POST", { echo_px_per_ping: colWidth });
   };
   $("wf-timemode").onchange = async (e) => {
@@ -225,10 +308,18 @@
     const c = st.config;
     if (!c || prefsInit) return;
     prefsInit = true;
-    colWidth = c.echo_px_per_ping || 1;
-    timeMode = c.echo_time_mode || "elapsed";
-    $("wf-zoom").value = String(colWidth);
-    $("wf-timemode").value = timeMode;
+    colWidth       = c.echo_px_per_ping  || 1;
+    timeMode       = c.echo_time_mode    || "elapsed";
+    currentPalette = c.echo_palette      || "sonar";
+    gain           = c.echo_gain         ?? 1.0;
+    blackLevel     = c.echo_black_level  ?? 0;
+    buildLUT(currentPalette);
+    $("wf-zoom").value         = String(colWidth);
+    $("wf-timemode").value     = timeMode;
+    $("in-echo-palette").value = currentPalette;
+    $("in-echo-gain").value    = gain;
+    $("in-echo-black").value   = blackLevel;
+    updateGainDisplay(); updateBlackDisplay();
   });
 
   drawDepthAxis();
