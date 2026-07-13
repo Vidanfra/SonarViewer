@@ -59,12 +59,15 @@
   let currentPalette = "sonar";
   let gain = 1.0;                 // display gain (amplifies faint echoes)
   let blackLevel = 0;             // noise floor subtracted before gain (0–200)
-  const times = new Float64Array(W);   // per-column timestamp (s); 0 = empty
+  const times    = new Float64Array(W);   // per-column timestamp (s); 0 = empty
+  const scanEnds  = new Float32Array(W);   // per-column scan-end depth (m); for depth autofit
   let prefsInit = false;
 
   /* playback state: null when live, otherwise the loaded datagram profiles */
   let playback = null;            // { name, pings:[…], totalDepth }
   let playXpan = 0;               // 0..1 horizontal scroll fraction
+  let lastLivePing = null;        // last ping received in live mode (for depth autofit)
+  let autoFitDepthLive = false;   // when true, depth auto-fits on every ping
 
   buildLUT(currentPalette);
 
@@ -180,6 +183,7 @@
     ctx.fillStyle = "#05070a";
     ctx.fillRect(0, 0, W, H);
     times.fill(0);
+    scanEnds.fill(0);
     drawTimeAxis();
   }
 
@@ -223,7 +227,20 @@
   /* ── per-ping render (live only) ───────────────────── */
   function onPing(p) {
     if (playback) return;               // playback mode ignores live pings
+    lastLivePing = p;
+    const scanEnd = (p.scan_start + p.scan_length) / 1000;
     const cw = Math.max(1, Math.round(resX));
+    /* scroll the scan-end buffer left with the canvas */
+    scanEnds.copyWithin(0, cw);
+    scanEnds.fill(scanEnd, W - cw);
+    if (autoFitDepthLive) {
+      /* fit to the deepest scan end currently visible in the canvas */
+      let maxSE = 0;
+      for (let i = 0; i < W; i++) if (scanEnds[i] > maxSE) maxSE = scanEnds[i];
+      if (maxSE < 0.1) maxSE = scanEnd;
+      const target = Math.min(120, Math.max(10, H / maxSE));
+      if (target !== resY) { setResYLive(target); updateResDisplays(); }
+    }
     /* scroll left by cw px */
     ctx.drawImage(cv, cw, 0, W - cw, H, 0, 0, W - cw, H);
     colCtx.putImageData(buildColumnImageData(p), 0, 0);
@@ -347,7 +364,57 @@
     $("wf-resx").value = String(resX);
     $("wf-resy").value = String(Math.round(resY));
   }
+  /* ── autofit helpers ───────────────────────────────── */
+  function autoFitTime() {
+    if (playback) {
+      const n = playback.pings.length;
+      // fit all pings in the canvas width; clamp between 0.25 and 8
+      resX = Math.min(8, Math.max(0.25, W / Math.max(1, n)));
+    } else {
+      resX = 0.25;    // show maximum live history (finest resolution)
+    }
+    updateResDisplays();
+    if (playback) renderPlayback();
+    App.api('/api/config', 'POST', { echo_res_x: resX });
+  }
 
+  function autoFitDepth() {
+    if (playback) {
+      // fit the scan window of the ping currently under the cursor
+      const n = playback.pings.length;
+      const first = playbackFirstPing();
+      const centerIdx = Math.min(n - 1, Math.max(0, Math.round(first + (W / 2) / resX)));
+      const cp = playback.pings[centerIdx];
+      if (!cp) return;
+      const scanStart = cp.scan_start / 1000;
+      const scanEnd   = (cp.scan_start + cp.scan_length) / 1000;
+      const scanRange = Math.max(0.1, scanEnd - scanStart);
+      resY     = Math.min(120, Math.max(10, H / scanRange));
+      panDepth = scanStart;
+      // update the ypan slider to reflect the new panDepth
+      const range = Math.max(0, playback.totalDepth - viewDepthSpan());
+      $('wf-ypan').value = range > 0 ? String(Math.round(panDepth / range * 1000)) : '0';
+      updateYpanState();
+      updateResDisplays();
+      renderPlayback();
+    } else {
+      // toggle the live latch
+      autoFitDepthLive = !autoFitDepthLive;
+      $('btn-fit-depth').classList.toggle('active', autoFitDepthLive);
+      if (autoFitDepthLive) {
+        // apply immediately using the max visible scan depth in the buffer
+        let maxSE = 0;
+        for (let i = 0; i < W; i++) if (scanEnds[i] > maxSE) maxSE = scanEnds[i];
+        if (maxSE < 0.1 && lastLivePing)
+          maxSE = (lastLivePing.scan_start + lastLivePing.scan_length) / 1000;
+        if (maxSE > 0.1) {
+          setResYLive(Math.min(120, Math.max(10, H / maxSE)));
+          updateResDisplays();
+        }
+      }
+    }
+    App.api('/api/config', 'POST', { echo_res_y: Math.round(resY) });
+  }
   /* ── echo drawer controls ──────────────────────────── */
   function updateGainDisplay() {
     $("cur-echo-gain").textContent = gain.toFixed(2) + "×";
@@ -404,16 +471,19 @@
 
   /* ── resolution / pan / time-mode controls ─────────── */
   $("wf-resx").oninput = (e) => {
-    resX = parseInt(e.target.value, 10) || 1;
+    resX = parseFloat(e.target.value) || 0.25;
     if (playback) { updateYpanState(); renderPlayback(); }
   };
   $("wf-resx").onchange = async (e) => {
-    resX = parseInt(e.target.value, 10) || 1;
+    resX = parseFloat(e.target.value) || 0.25;
     await App.api("/api/config", "POST", { echo_res_x: resX });
   };
   $("wf-resy").oninput = (e) => {
-    const ny = parseInt(e.target.value, 10) || 10;
-    if (playback) { resY = ny; updateYpanState(); renderPlayback(); }
+    const ny = parseInt(e.target.value, 10) || 10;    // manual slider interaction disables the live depth autofit latch
+    if (!playback && autoFitDepthLive) {
+      autoFitDepthLive = false;
+      $('btn-fit-depth').classList.remove('active');
+    }    if (playback) { resY = ny; updateYpanState(); renderPlayback(); }
     else setResYLive(ny);
   };
   $("wf-resy").onchange = async () => {
@@ -431,7 +501,53 @@
     panDepth = (parseInt(e.target.value, 10) || 0) / 1000 * range;
     renderPlayback();
   };
-  $("btn-pb-exit").onclick = exitPlayback;
+  $("btn-fit-time").onclick  = autoFitTime;
+  $("btn-fit-depth").onclick = autoFitDepth;
+  $("btn-pb-exit").onclick   = exitPlayback;
+
+  /* ── mouse wheel: depth pan (plain) / time scroll (Shift) ── */
+  cv.addEventListener("wheel", (e) => {
+    if (!playback) return;
+    e.preventDefault();
+    const delta = Math.sign(e.deltaY);
+    if (e.shiftKey) {
+      /* Shift + wheel → scroll time */
+      const nv = Math.min(1000, Math.max(0, parseInt($("wf-xpan").value, 10) + delta * 15));
+      $("wf-xpan").value = String(nv);
+      playXpan = nv / 1000;
+    } else {
+      /* plain wheel → pan depth */
+      const nv = Math.min(1000, Math.max(0, parseInt($("wf-ypan").value, 10) + delta * 20));
+      $("wf-ypan").value = String(nv);
+      const range = Math.max(0, playback.totalDepth - viewDepthSpan());
+      panDepth = nv / 1000 * range;
+    }
+    renderPlayback();
+  }, { passive: false });
+
+  /* ── mouse drag: scroll time (moves the view under the fixed cursor) ── */
+  let dragState = null;   // { startX, startPlayXpan }
+  cv.style.cursor = "default";
+  cv.addEventListener("mousedown", (e) => {
+    if (!playback) return;
+    e.preventDefault();
+    dragState = { startX: e.clientX, startPlayXpan: playXpan };
+    cv.style.cursor = "ew-resize";
+  });
+  window.addEventListener("mousemove", (e) => {
+    if (!dragState || !playback) return;
+    const dx = e.clientX - dragState.startX;
+    const n = playback.pings.length;
+    const maxScroll = Math.max(1, n - W / resX);
+    /* drag LEFT (dx < 0) → newer pings; drag RIGHT → older pings */
+    const dPan = -dx / (resX * maxScroll);
+    playXpan = Math.min(1, Math.max(0, dragState.startPlayXpan + dPan));
+    $("wf-xpan").value = String(Math.round(playXpan * 1000));
+    renderPlayback();
+  });
+  window.addEventListener("mouseup", () => {
+    if (dragState) { dragState = null; cv.style.cursor = "default"; }
+  });
 
   $("wf-timemode").onchange = async (e) => {
     timeMode = e.target.value;

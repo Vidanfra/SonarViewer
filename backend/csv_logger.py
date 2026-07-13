@@ -15,6 +15,15 @@ COLUMNS = [
     "profile_data",
 ]
 
+# Category of each column so recording can optionally drop navigation and/or
+# the water-column profile. "base" columns are always written.
+COLUMN_CATEGORY = {
+    "utc_nav": "nav", "lat": "nav", "lon": "nav", "heading_deg": "nav",
+    "course_deg": "nav", "speed": "nav", "altitude_m": "nav",
+    "roll_deg": "nav", "pitch_deg": "nav", "nav_source": "nav",
+    "profile_data": "profile",
+}
+
 
 def _iso(t: float | None) -> str:
     if t is None:
@@ -45,11 +54,13 @@ class CsvLogger:
         self._lock = threading.Lock()
         self._fh = None
         self._writer = None
+        self._columns = list(COLUMNS)
         self.active = False
         self.file: str | None = None
         self.rows = 0
 
-    def start(self, filename: str | None = None, directory: str | None = None) -> dict:
+    def start(self, filename: str | None = None, directory: str | None = None,
+              log_profile: bool = True, log_nav: bool = True) -> dict:
         with self._lock:
             self._close()
             log_dir = Path(directory) if directory else self.log_dir
@@ -66,8 +77,14 @@ class CsvLogger:
                 self._fh = open(path, "w", newline="", encoding="utf-8")
             except Exception as e:
                 return {"active": False, "error": f"cannot open {path}: {e}"}
+            self._columns = [
+                c for c in COLUMNS
+                if COLUMN_CATEGORY.get(c) is None
+                or (COLUMN_CATEGORY[c] == "nav" and log_nav)
+                or (COLUMN_CATEGORY[c] == "profile" and log_profile)
+            ]
             self._writer = csv.writer(self._fh)
-            self._writer.writerow(COLUMNS)
+            self._writer.writerow(self._columns)
             self._fh.flush()
             self.active = True
             self.file = str(path)
@@ -101,19 +118,25 @@ class CsvLogger:
             if not self.active or self._writer is None:
                 return
             n = nav or {}
-            row = [
-                _iso(ping.get("t")), _iso(n.get("t")), ping.get("ping_number"),
-                ping.get("distance"), _fmt(round(depth_m, 3)),
-                ping.get("confidence"), ping.get("transmit_duration"),
-                ping.get("scan_start"), ping.get("scan_length"), ping.get("gain_setting"),
-                _fmt(n.get("lat"), 8), _fmt(n.get("lon"), 8),
-                _fmt(n.get("heading"), 2), _fmt(n.get("course"), 2),
-                _fmt(n.get("speed"), 3), _fmt(n.get("altitude"), 2),
-                _fmt(n.get("roll"), 2), _fmt(n.get("pitch"), 2),
-                n.get("source") or "",
-                _fmt(gap_s, 3), int(bool(valid)), reason or "",
-                _fmt_profile(ping.get("profile")),
-            ]
+            values = {
+                "utc_ping": _iso(ping.get("t")), "utc_nav": _iso(n.get("t")),
+                "ping_number": ping.get("ping_number"),
+                "distance_mm": ping.get("distance"), "depth_m": _fmt(round(depth_m, 3)),
+                "confidence_pct": ping.get("confidence"),
+                "transmit_duration_us": ping.get("transmit_duration"),
+                "scan_start_mm": ping.get("scan_start"),
+                "scan_length_mm": ping.get("scan_length"),
+                "gain_setting": ping.get("gain_setting"),
+                "lat": _fmt(n.get("lat"), 8), "lon": _fmt(n.get("lon"), 8),
+                "heading_deg": _fmt(n.get("heading"), 2), "course_deg": _fmt(n.get("course"), 2),
+                "speed": _fmt(n.get("speed"), 3), "altitude_m": _fmt(n.get("altitude"), 2),
+                "roll_deg": _fmt(n.get("roll"), 2), "pitch_deg": _fmt(n.get("pitch"), 2),
+                "nav_source": n.get("source") or "",
+                "match_gap_s": _fmt(gap_s, 3), "valid": int(bool(valid)),
+                "reject_reason": reason or "",
+                "profile_data": _fmt_profile(ping.get("profile")),
+            }
+            row = [values.get(c, "") for c in self._columns]
             try:
                 self._writer.writerow(row)
                 self.rows += 1

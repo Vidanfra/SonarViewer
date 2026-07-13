@@ -27,6 +27,8 @@ DEFAULTS = {
     "grid_opacity": 0.75,      # grid overlay opacity
     # Data logging
     "log_dir": None,           # directory for datagram CSVs; None -> <root>/logs
+    "log_water_column": True,  # include the per-ping profile_data column
+    "log_navigation": True,    # include the navigation columns (lat/lon/heading/…)
     # Persistent sonar settings (re-applied on connect). None -> not saved yet.
     "apply_saved_on_connect": True,
     "sonar_speed_of_sound": None,   # mm/s

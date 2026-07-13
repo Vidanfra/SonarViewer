@@ -46,6 +46,7 @@ button.primary { background: #1f4fa0; border-color: #2f81f7; }
 button.danger { background: #58211f; border-color: #a03a35; }
 button.mini { padding: 3px 8px; font-size: 12px; }
 button.recording { background: #7a1e1c; border-color: var(--err); color: #fff; }
+button.active { background: #1a3a1a; border-color: var(--ok); color: var(--ok); }
 select, input[type=number], input[type=text] {
   background: var(--bg3); color: var(--fg); border: 1px solid var(--border);
   border-radius: 5px; padding: 4px 7px; font-size: 13px;
@@ -126,6 +127,10 @@ main { flex: 1; display: flex; min-height: 0; }
 .mapcfg .row { display: flex; gap: 8px; margin-top: 8px; }
 .mapcfg code { color: var(--accent); }
 .mapcfg .chk { justify-content: flex-start; }
+.mapcfg .lg-lbl { display: block; color: var(--muted); margin: 8px 0 2px; }
+.mapcfg .lg-in { width: 100%; }
+.mapcfg .lg-row { display: flex; gap: 6px; align-items: center; }
+.mapcfg .lg-row .lg-in { flex: 1; width: auto; }
 .datasec { border-top: 1px solid var(--border); padding-top: 8px; margin-top: 10px; }
 .datasec:first-of-type { border-top: none; padding-top: 0; margin-top: 6px; }
 .datasec-h { font-weight: 700; font-size: 12px; color: var(--fg); margin-bottom: 5px;

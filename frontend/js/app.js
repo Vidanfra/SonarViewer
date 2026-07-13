@@ -78,6 +78,10 @@ window.App = {
       const body = {};
       if (dirEl && dirEl.value.trim()) body.directory = dirEl.value.trim();
       if (nameEl && nameEl.value.trim()) body.filename = nameEl.value.trim();
+      const wcEl = document.getElementById("log-watercol");
+      const nvEl = document.getElementById("log-nav");
+      if (wcEl) body.log_water_column = wcEl.checked;
+      if (nvEl) body.log_navigation = nvEl.checked;
       const res = await App.api("/api/record/start", "POST", body);
       if (res.active) App.log(`Recording to ${res.file}`);
       else App.log(`Record failed: ${res.error || "unknown"}`, true);

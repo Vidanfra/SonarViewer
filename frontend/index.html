@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SonarViewer — Ping1D</title>
 <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css">
-<link rel="stylesheet" href="/static/css/app.css?v=20260713">
+<link rel="stylesheet" href="/static/css/app.css?v=20260713d">
 </head>
 <body>
 
@@ -37,6 +37,15 @@
   </div>
 
   <span class="spacer"></span>
+
+  <div class="tb-group">
+    <span class="tb-label">DATA</span>
+    <span id="rec-info" class="rec-info"></span>
+    <button id="btn-record" class="mini">&#9679; Record</button>
+    <button class="mini" id="btn-logcfg" title="Data logging">Logging</button>
+    <button class="mini" id="btn-datacfg" title="Datagrams &amp; export">Data</button>
+    <button class="mini" id="btn-sonar-settings" title="Sonar settings">&#9881; Sonar</button>
+  </div>
 </header>
 
 <main>
@@ -48,17 +57,18 @@
         <span id="depth-readout">— m</span>
         <span class="spacer"></span>
         <label class="chk" title="Horizontal resolution (pixels per ping)">Time
-          <input type="range" id="wf-resx" class="wf-res" min="1" max="8" step="1" value="2"></label>
+          <input type="range" id="wf-resx" class="wf-res" min="0.25" max="8" step="0.25" value="2">
+          <button class="mini" id="btn-fit-time" title="Fit all pings in view">Fit</button></label>
         <label class="chk" title="Vertical resolution (pixels per metre of depth)">Depth
-          <input type="range" id="wf-resy" class="wf-res" min="10" max="120" step="5" value="35"></label>
+          <input type="range" id="wf-resy" class="wf-res" min="10" max="120" step="5" value="35">
+          <button class="mini" id="btn-fit-depth" title="Fit depth to current measurement">Fit</button></label>
         <label class="chk">Time
           <select id="wf-timemode" title="Time axis labels">
             <option value="elapsed">elapsed</option>
             <option value="clock">clock</option>
           </select></label>
         <button class="mini" id="btn-wf-clear" title="Clear echogram">Clear</button>
-        <button class="mini" id="btn-echo-settings" title="Echogram display settings">Plot</button>
-        <button class="mini" id="btn-sonar-settings" title="Sonar settings">&#9881; Sonar</button>
+        <button class="mini" id="btn-echo-settings" title="Echogram display settings">Display&nbsp;&#9662;</button>
         <button class="mini" id="btn-expand-sonar" title="Expand">&#x2922;</button>
       </div>
       <div id="wf-playbar" class="hidden">
@@ -89,16 +99,12 @@
       <div class="pane-head">
         <span>Map</span>
         <label class="chk"><input type="checkbox" id="gc-follow" checked> Follow</label>
-        <label class="chk"><input type="checkbox" id="gc-showgrid" checked> Grid</label>
+        <label class="chk"><input type="checkbox" id="gc-showgrid" checked> Display</label>
         <label class="chk"><input type="checkbox" id="gc-showpts"> Soundings</label>
         <label class="chk"><input type="checkbox" id="gc-showrej"> Rejected</label>
         <span class="spacer"></span>
-        <span id="rec-info" class="rec-info"></span>
-        <button id="btn-record" class="mini">&#9679; Record</button>
-        <button class="mini" id="btn-logcfg" title="Data logging">Logging&nbsp;&#9662;</button>
-        <button class="mini" id="btn-gridcfg" title="Depth grid display">Grid&nbsp;&#9662;</button>
         <button class="mini" id="btn-routecfg" title="Waypoint route">Route&nbsp;&#9662;</button>
-        <button class="mini" id="btn-datacfg" title="Datagrams &amp; export">Data&nbsp;&#9662;</button>
+        <button class="mini" id="btn-gridcfg" title="Depth grid display">Display&nbsp;&#9662;</button>
         <button class="mini" id="btn-expand-map" title="Expand">&#x2922;</button>
       </div>
       <div id="map-wrap">
@@ -153,17 +159,9 @@
           <h4>Datagrams &amp; export</h4>
 
           <div class="datasec">
-            <div class="datasec-h">&#9679; Recording (live)</div>
-            <div id="dp-rec" class="pathline muted small">not recording</div>
-          </div>
-
-          <div class="datasec">
             <div class="datasec-h">Loaded datagram</div>
-            <label>File
-              <select id="data-file"></select></label>
             <div class="row">
-              <button id="data-refresh" class="mini">&#8635; List</button>
-              <button id="data-load" class="primary mini">Load</button>
+              <button id="data-browse" class="primary mini">Browse…</button>
               <button id="data-unload" class="mini">Clear</button>
             </div>
             <label class="chk"><input type="checkbox" id="data-show" checked> Show on map</label>
@@ -204,15 +202,15 @@
 
         <div id="log-cfg" class="mapcfg hidden">
           <h4>Data logging</h4>
-          <p class="muted small">Merged nav+ping datagram CSV, one row per ping.</p>
-          <label>Save folder
-            <input type="text" id="in-logdir" placeholder="(default: ./logs)"></label>
-          <label>File name
-            <input type="text" id="in-logname" placeholder="auto timestamp"></label>
-          <div class="row">
-            <button id="btn-logdir" class="mini">Save folder</button>
-            <button id="btn-record2" class="primary">&#9679; Start / Stop</button>
+          <label class="lg-lbl">File name</label>
+          <input type="text" id="in-logname" class="lg-in" placeholder="auto timestamp">
+          <label class="lg-lbl">Save path</label>
+          <div class="lg-row">
+            <input type="text" id="in-logdir" class="lg-in" placeholder="(default: ./logs)">
+            <button id="btn-log-browse" class="mini">Browse…</button>
           </div>
+          <label class="chk"><input type="checkbox" id="log-watercol" checked> Log Water Column</label>
+          <label class="chk"><input type="checkbox" id="log-nav" checked> Log Navigation</label>
           <div id="log-info" class="pathline muted small"></div>
         </div>
 
@@ -438,10 +436,10 @@
 </div>
 
 <script src="/static/vendor/leaflet/leaflet.js"></script>
-<script src="/static/js/app.js?v=20260713"></script>
-<script src="/static/js/panel.js?v=20260713"></script>
-<script src="/static/js/waterfall.js?v=20260713"></script>
-<script src="/static/js/settings.js?v=20260713"></script>
-<script src="/static/js/map.js?v=20260713"></script>
+<script src="/static/js/app.js?v=20260713b"></script>
+<script src="/static/js/panel.js?v=20260713b"></script>
+<script src="/static/js/waterfall.js?v=20260713e"></script>
+<script src="/static/js/settings.js?v=20260713b"></script>
+<script src="/static/js/map.js?v=20260713b"></script>
 </body>
 </html>

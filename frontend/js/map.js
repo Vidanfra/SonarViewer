@@ -189,19 +189,28 @@
   }
   $("btn-gridcfg").onclick = () => togglePanel("grid-cfg");
   $("btn-routecfg").onclick = () => togglePanel("route-cfg");
-  $("btn-datacfg").onclick = () => { togglePanel("data-cfg"); listDatagrams(); };
+  $("btn-datacfg").onclick = () => togglePanel("data-cfg");
   $("btn-logcfg").onclick = () => { togglePanel("log-cfg"); loadLogConfig(); };
 
-  /* ── data logging folder ───────────────────────────── */
+  /* ── data logging config ───────────────────────────── */
   async function loadLogConfig() {
     const c = await App.api("/api/config");
     if (document.activeElement !== $("in-logdir")) $("in-logdir").value = c.log_dir || "";
+    $("log-watercol").checked = c.log_water_column !== false;
+    $("log-nav").checked = c.log_navigation !== false;
   }
-  $("btn-logdir").onclick = async () => {
-    await App.api("/api/config", "POST", { log_dir: $("in-logdir").value.trim() || null });
-    App.log("Log folder updated.");
-    loadLogConfig();
+  $("btn-log-browse").onclick = async () => {
+    const r = await App.api("/api/browse/folder", "POST", {});
+    if (!r.ok) { App.log(`Browse failed: ${r.error || "unknown"}`, true); return; }
+    if (!r.path) return;                  // user cancelled
+    $("in-logdir").value = r.path;
+    await App.api("/api/config", "POST", { log_dir: r.path });
+    App.log("Log folder set: " + r.path);
   };
+  $("log-watercol").onchange = (e) =>
+    App.api("/api/config", "POST", { log_water_column: e.target.checked });
+  $("log-nav").onchange = (e) =>
+    App.api("/api/config", "POST", { log_navigation: e.target.checked });
 
   /* ── grid params ───────────────────────────────────── */
   App.on("_status_applied", (st) => {
@@ -325,28 +334,6 @@
   let loadedDatagram = null;   // {name, path, total, valid}
   const shortPath = (p, n = 44) => (!p ? "" : (p.length > n ? "…" + p.slice(-n) : p));
 
-  async function listDatagrams() {
-    try {
-      const d = await App.api("/api/datagrams");
-      const sel = $("data-file");
-      const prev = sel.value;
-      sel.innerHTML = "";
-      if (!d.files.length) {
-        const o = document.createElement("option");
-        o.textContent = "(no CSV files in log folder)"; o.value = "";
-        sel.appendChild(o);
-      }
-      for (const f of d.files) {
-        const o = document.createElement("option");
-        o.value = f.name;
-        o.textContent = `${f.name}  (${(f.size / 1024).toFixed(0)} kB)`;
-        sel.appendChild(o);
-      }
-      if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
-    } catch (e) { /* ignore */ }
-  }
-  $("data-refresh").onclick = listDatagrams;
-
   /* chunked marker rendering so a big datagram never freezes the GUI */
   function renderPointsChunked(points, showRej) {
     datagramLayer.clearLayers();
@@ -367,25 +354,30 @@
     })();
   }
 
-  $("data-load").onclick = async () => {
-    const name = $("data-file").value;
-    if (!name) { App.log("Select a datagram first.", true); return; }
-    const btn = $("data-load"); btn.disabled = true;
-    $("data-info").textContent = `Loading ${name}…`;
+  async function loadDatagramByPath(path) {
+    $("data-info").textContent = `Loading ${path.split(/[\\/]/).pop()}…`;
+    const res = await App.api("/api/datagrams/load", "POST", { path, max_points: 6000 });
+    if (!res.ok) { App.log(`Load failed: ${res.error}`, true); $("data-info").textContent = "load failed"; return; }
+    loadedDatagram = { name: res.name, path: res.path, total: res.total, valid: res.valid };
+    renderPointsChunked(res.points, $("gc-showrej").checked);
+    if ($("data-show").checked) datagramLayer.addTo(map);
+    try { map.fitBounds(datagramLayer.getBounds(), { maxZoom: 18, padding: [30, 30] }); } catch (e) {}
+    $("data-info").innerHTML =
+      `<b>${res.name}</b> — ${res.valid}/${res.total} valid`
+      + `<br><span class="dim">${shortPath(res.path)}</span>`
+      + (res.total > res.points.length ? `<br><span class="dim">display ↓ ${res.points.length} pts</span>` : "");
+    $("xyz-source").value = "file"; updateExportRows();
+    App.log(`Datagram loaded: ${res.total} rows (${res.valid} valid).`);
+    App.emit("datagram_echogram", { name: res.name, path: res.path });
+  }
+
+  $("data-browse").onclick = async () => {
+    const btn = $("data-browse"); btn.disabled = true;
     try {
-      const res = await App.api("/api/datagrams/load", "POST", { name, max_points: 6000 });
-      if (!res.ok) { App.log(`Load failed: ${res.error}`, true); $("data-info").textContent = "load failed"; return; }
-      loadedDatagram = { name: res.name, path: res.path, total: res.total, valid: res.valid };
-      renderPointsChunked(res.points, $("gc-showrej").checked);
-      if ($("data-show").checked) datagramLayer.addTo(map);
-      try { map.fitBounds(datagramLayer.getBounds(), { maxZoom: 18, padding: [30, 30] }); } catch (e) {}
-      $("data-info").innerHTML =
-        `<b>${res.name}</b> — ${res.valid}/${res.total} valid`
-        + `<br><span class="dim">${shortPath(res.path)}</span>`
-        + (res.total > res.points.length ? `<br><span class="dim">display ↓ ${res.points.length} pts</span>` : "");
-      $("xyz-source").value = "file"; updateExportRows();
-      App.log(`Datagram loaded: ${res.total} rows (${res.valid} valid).`);
-      App.emit("datagram_echogram", { name: res.name, path: res.path });
+      const r = await App.api("/api/browse/file", "POST", {});
+      if (!r.ok) { App.log(`Browse failed: ${r.error || "unknown"}`, true); return; }
+      if (!r.path) return;                // user cancelled
+      await loadDatagramByPath(r.path);
     } finally { btn.disabled = false; }
   };
   $("data-unload").onclick = () => {

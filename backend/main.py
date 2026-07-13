@@ -420,13 +420,62 @@ def api_nav_config_set(payload: dict = Body(...)):
 # -- recording ---------------------------------------------------------------
 @app.post("/api/record/start")
 def api_record_start(payload: dict = Body(default={})):
-    directory = payload.get("directory") or cfg.to_dict().get("log_dir")
-    return csvlog.start(payload.get("filename"), directory)
+    c = cfg.to_dict()
+    directory = payload.get("directory") or c.get("log_dir")
+    log_profile = bool(payload.get("log_water_column", c.get("log_water_column", True)))
+    log_nav = bool(payload.get("log_navigation", c.get("log_navigation", True)))
+    cfg.update({"log_water_column": log_profile, "log_navigation": log_nav})
+    return csvlog.start(payload.get("filename"), directory,
+                        log_profile=log_profile, log_nav=log_nav)
 
 
 @app.post("/api/record/stop")
 def api_record_stop():
     return csvlog.stop()
+
+
+# -- native file/folder pickers (desktop, localhost only) --------------------
+def _native_dialog(kind: str, initialdir: str | None):
+    """Open a native OS file/folder dialog and return the chosen path (or None).
+    Runs a short-lived hidden Tk root in the calling worker thread."""
+    import tkinter as tk
+    from tkinter import filedialog
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        root.attributes("-topmost", True)
+        if kind == "folder":
+            p = filedialog.askdirectory(parent=root, initialdir=initialdir or None,
+                                        title="Select save folder")
+        else:
+            p = filedialog.askopenfilename(
+                parent=root, initialdir=initialdir or None,
+                title="Select datagram CSV",
+                filetypes=[("CSV datagrams", "*.csv"), ("All files", "*.*")])
+    finally:
+        try:
+            root.destroy()
+        except Exception:
+            pass
+    return p or None
+
+
+@app.post("/api/browse/folder")
+def api_browse_folder(payload: dict = Body(default={})):
+    init = payload.get("initial") or cfg.to_dict().get("log_dir") or str(_log_dir())
+    try:
+        return {"ok": True, "path": _native_dialog("folder", init)}
+    except Exception as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=500)
+
+
+@app.post("/api/browse/file")
+def api_browse_file(payload: dict = Body(default={})):
+    init = payload.get("initial") or str(_log_dir())
+    try:
+        return {"ok": True, "path": _native_dialog("file", init)}
+    except Exception as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=500)
 
 
 # -- datagrams (previous logs) -----------------------------------------------
