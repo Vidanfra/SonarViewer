@@ -11,10 +11,14 @@ DEFAULTS = {
     "nav_port": 9000,
     # Lever arm: body-frame offset from CRP to sonar transducer face.
     # Sign convention: X forward positive, Y starboard positive, Z down positive.
-    # Applied together with vessel roll / pitch / heading to correct depth and position.
+    # Used (with roll/pitch/heading) to correct horizontal position and compute sonar altitude.
     "lever_x_m": 0.0,   # CRP → sonar, forward positive (m)
     "lever_y_m": 0.0,   # CRP → sonar, starboard positive (m)
     "lever_z_m": 0.0,   # CRP → sonar, down positive (m)
+    # Waterline to sonar: static vertical distance from the water surface to the sonar
+    # transducer face. Positive = sonar is below the waterline.
+    # Used as the depth-measurement offset: depth = sonar_distance + waterline_sonar_z_m
+    "waterline_sonar_z_m": 0.0,
     # Ping validity
     "min_confidence": 50,      # % threshold for a ping to be considered valid
     # Nav <-> ping time matching

@@ -245,6 +245,11 @@ hr { border: none; border-top: 1px solid var(--border); margin: 14px 0; }
   display: flex; align-items: center; gap: 10px; margin-top: 6px;
 }
 .lever-cur-row .cur { font: 600 12px Consolas, monospace; color: var(--accent); }
+.lever-wl-row {
+  display: flex; align-items: center; gap: 8px; margin-top: 4px;
+}
+.lever-wl-row input[type=number] { width: 90px; }
+.lever-wl-row .cur { font: 600 12px Consolas, monospace; color: var(--accent); }
 
 #svs-modal {
   position: fixed; inset: 0; z-index: 1700; background: rgba(0,0,0,.5);

@@ -132,6 +132,7 @@ def _handle_matches(results):
         x_b = float(c.get("lever_x_m") or 0.0)
         y_b = float(c.get("lever_y_m") or 0.0)
         z_b = float(c.get("lever_z_m") or 0.0)
+        wl_z = float(c.get("waterline_sonar_z_m") or 0.0)
 
         if navi is not None:
             sonar_lat, sonar_lon, dD = _apply_lever_arm(
@@ -141,16 +142,27 @@ def _handle_matches(results):
                 float(navi.get("heading") or 0.0),
                 x_b, y_b, z_b,
             )
+            # Sonar ellipsoidal altitude: CRP altitude minus NED-Down offset
+            # (altitude is up-positive; dD is down-positive)
+            alt_crp = navi.get("altitude")
+            sonar_altitude = (float(alt_crp) - dD) if alt_crp is not None else None
         else:
             sonar_lat, sonar_lon, dD = None, None, z_b
+            sonar_altitude = None
 
-        depth = ping["distance"] / 1000.0 + dD
+        # Depth from surface = sonar distance + static waterline→sonar offset.
+        # The lever-arm Z (dD) is NOT used for depth; it is used only for sonar altitude.
+        depth = ping["distance"] / 1000.0 + wl_z
 
-        lever = {"sonar_lat": sonar_lat, "sonar_lon": sonar_lon,
-                 "lever_x_m": x_b, "lever_y_m": y_b, "lever_z_m": z_b}
+        lever = {
+            "sonar_lat": sonar_lat, "sonar_lon": sonar_lon,
+            "sonar_altitude": sonar_altitude,
+            "waterline_sonar_z": wl_z,
+            "lever_x_m": x_b, "lever_y_m": y_b, "lever_z_m": z_b,
+        }
 
         if navi is not None and reason is None:
-            # use lever-arm corrected position for the depth grid
+            # use lever-arm corrected horizontal position for the depth grid
             grid.add_point(sonar_lat, sonar_lon, depth, conf)
 
         csvlog.write(ping, navi, depth, gap, valid, rreason, lever=lever)

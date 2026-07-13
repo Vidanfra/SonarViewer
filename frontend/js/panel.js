@@ -62,7 +62,7 @@
     while (times.length && now - times[0] > 3000) times.shift();
 
     const rawDepth  = p.distance / 1000;                           // sonar distance (no correction)
-    const corrDepth = rawDepth + (App.config?.lever_z_m || 0);     // depth from surface
+    const corrDepth = rawDepth + (App.config?.waterline_sonar_z_m || 0);  // depth from surface
 
     P.depth.textContent    = fmt(corrDepth, 2, " m");              // corrected depth from surface
     P.rawdepth.textContent = fmt(rawDepth,  2, " m");              // raw sonar distance

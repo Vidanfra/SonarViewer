@@ -9,13 +9,17 @@ COLUMNS = [
     "utc_ping", "utc_nav", "ping_number",
     "distance_mm", "depth_m", "confidence_pct", "transmit_duration_us",
     "scan_start_mm", "scan_length_mm", "gain_setting",
-    # CRP (GPS antenna) position
+    # CRP (GPS antenna) position and attitude
     "crp_lat", "crp_lon",
-    "heading_deg", "course_deg", "speed", "altitude_m",
+    "heading_deg", "course_deg", "speed", "altitude_crp",
     "roll_deg", "pitch_deg", "nav_source",
     # Lever-arm corrected sonar position (reprocessable from crp + lever + attitude)
     "sonar_lat", "sonar_lon",
-    # Lever arm offsets used at recording time (body-frame: X fwd+, Y stbd+, Z down+)
+    # Sonar ellipsoidal altitude (altitude_crp minus NED-Down lever-arm component)
+    "sonar_altitude",
+    # Static waterline→sonar offset used for depth (for reprocessing)
+    "waterline_sonar_z",
+    # Lever arm offsets at recording time (body-frame: X fwd+, Y stbd+, Z down+)
     "lever_x_m", "lever_y_m", "lever_z_m",
     "match_gap_s", "valid", "reject_reason",
     "profile_data",
@@ -26,9 +30,10 @@ COLUMNS = [
 COLUMN_CATEGORY = {
     "utc_nav": "nav",
     "crp_lat": "nav", "crp_lon": "nav",
-    "heading_deg": "nav", "course_deg": "nav", "speed": "nav", "altitude_m": "nav",
+    "heading_deg": "nav", "course_deg": "nav", "speed": "nav", "altitude_crp": "nav",
     "roll_deg": "nav", "pitch_deg": "nav", "nav_source": "nav",
     "sonar_lat": "nav", "sonar_lon": "nav",
+    "sonar_altitude": "nav", "waterline_sonar_z": "nav",
     "lever_x_m": "nav", "lever_y_m": "nav", "lever_z_m": "nav",
     "profile_data": "profile",
 }
@@ -139,11 +144,13 @@ class CsvLogger:
                 "gain_setting": ping.get("gain_setting"),
                 "crp_lat": _fmt(n.get("lat"), 8), "crp_lon": _fmt(n.get("lon"), 8),
                 "heading_deg": _fmt(n.get("heading"), 2), "course_deg": _fmt(n.get("course"), 2),
-                "speed": _fmt(n.get("speed"), 3), "altitude_m": _fmt(n.get("altitude"), 2),
+                "speed": _fmt(n.get("speed"), 3), "altitude_crp": _fmt(n.get("altitude"), 3),
                 "roll_deg": _fmt(n.get("roll"), 2), "pitch_deg": _fmt(n.get("pitch"), 2),
                 "nav_source": n.get("source") or "",
                 "sonar_lat": _fmt(lv.get("sonar_lat"), 8),
                 "sonar_lon": _fmt(lv.get("sonar_lon"), 8),
+                "sonar_altitude": _fmt(lv.get("sonar_altitude"), 3),
+                "waterline_sonar_z": _fmt(lv.get("waterline_sonar_z"), 4),
                 "lever_x_m": _fmt(lv.get("lever_x_m"), 4),
                 "lever_y_m": _fmt(lv.get("lever_y_m"), 4),
                 "lever_z_m": _fmt(lv.get("lever_z_m"), 4),

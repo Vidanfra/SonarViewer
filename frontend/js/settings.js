@@ -126,6 +126,9 @@
     $("in-lever-x").value = c.lever_x_m;
     $("in-lever-y").value = c.lever_y_m;
     $("in-lever-z").value = c.lever_z_m;
+    const wl = (+c.waterline_sonar_z_m).toFixed(3);
+    $("cur-waterline-z").textContent = `${wl} m`;
+    $("in-waterline-z").value = c.waterline_sonar_z_m;
     $("in-apply-saved").checked = c.apply_saved_on_connect !== false;
   }
   $("btn-lever").onclick = async () => {
@@ -135,6 +138,13 @@
       lever_z_m: parseFloat($("in-lever-z").value) || 0,
     });
     sMsg("Lever arm offsets saved.");
+    loadSonarConfig();
+  };
+  $("btn-waterline-z").onclick = async () => {
+    await App.api("/api/config", "POST", {
+      waterline_sonar_z_m: parseFloat($("in-waterline-z").value) || 0,
+    });
+    sMsg("Waterline → sonar offset saved.");
     loadSonarConfig();
   };
   $("in-apply-saved").onchange = async (e) => {

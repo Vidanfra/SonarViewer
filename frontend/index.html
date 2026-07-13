@@ -302,22 +302,30 @@
     <span class="cur" id="cur-pulse">—</span>
   </div>
 
-  <h3>Installation — lever arm</h3>
+  <h3>Installation — lever arm &amp; depth offset</h3>
   <p class="muted small" style="margin:0 0 6px">
-    Body-frame offset CRP → transducer face. Applied with roll / pitch / heading for depth &amp; position correction.
+    Lever arm corrects horizontal position and computes sonar altitude (needs GNSS altitude).
+    Waterline offset corrects depth measurement.
   </p>
   <div class="lever-arm-block">
     <div class="lever-diagrams">
       <pre class="lever-diagram">
-  TOP VIEW          SIDE VIEW
-                    surface ───── 0 m
-   BOW (X+)              │ Z lever_z
-     ↑               sonar ─── lever_z m
-Y- ──●── Y+               │
-     │ CRP                ↓ Z+ (depth)
-     ↓
-   STERN</pre>
+  TOP VIEW (horizontal)     VERTICAL section
+
+   BOW (X+)           altitude_crp ─── CRP ─── GNSS antenna
+     ↑                                  │
+Y- ──●── Y+           lever Z (body)    │ (rotated to NED → dD)
+     │ CRP                              │
+     ↓               sonar_altitude ── SONAR
+   STERN              ══════════════ waterline ══════════
+                     waterline_sonar_z  │  (depth offset)
+                                        │
+                               sonar distance (measured)
+                                        │
+                                     BOTTOM ── depth_m</pre>
     </div>
+
+    <p class="muted small" style="margin:6px 0 3px"><strong>Lever arm</strong> — body-frame CRP → sonar (X fwd+, Y stbd+, Z down+)</p>
     <div class="lever-grid">
       <span class="lever-lbl">X  fwd+</span>
       <span class="lever-lbl">Y  stbd+</span>
@@ -331,7 +339,15 @@ Y- ──●── Y+               │
     </div>
     <div class="lever-cur-row">
       <span class="cur" id="cur-lever">—</span>
-      <button id="btn-lever" class="primary">Save offsets</button>
+      <button id="btn-lever" class="primary">Save lever arm</button>
+    </div>
+
+    <p class="muted small" style="margin:10px 0 3px"><strong>Waterline → sonar</strong> — static vertical offset used for depth (positive = sonar below waterline)</p>
+    <div class="lever-wl-row">
+      <input type="number" id="in-waterline-z" step="0.001" value="0" placeholder="0.000">
+      <span class="lever-unit">m</span>
+      <span class="cur" id="cur-waterline-z">—</span>
+      <button id="btn-waterline-z" class="primary">Save</button>
     </div>
   </div>
 
@@ -464,10 +480,10 @@ Y- ──●── Y+               │
 </div>
 
 <script src="/static/vendor/leaflet/leaflet.js"></script>
-<script src="/static/js/app.js?v=20260713c"></script>
-<script src="/static/js/panel.js?v=20260713c"></script>
-<script src="/static/js/waterfall.js?v=20260713f"></script>
-<script src="/static/js/settings.js?v=20260713c"></script>
-<script src="/static/js/map.js?v=20260713c"></script>
+<script src="/static/js/app.js?v=20260713d"></script>
+<script src="/static/js/panel.js?v=20260713d"></script>
+<script src="/static/js/waterfall.js?v=20260713g"></script>
+<script src="/static/js/settings.js?v=20260713d"></script>
+<script src="/static/js/map.js?v=20260713d"></script>
 </body>
 </html>
