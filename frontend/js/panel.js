@@ -23,16 +23,17 @@
   }
 
   const P = buildRows("rows-ping", [
-    ["depth", "Depth", "big"],
+    ["depth",      "Depth",           "big"],
+    ["rawdepth",   "  Sonar distance", "muted-val"],
     ["confidence", "Confidence"],
-    ["pulse", "Pulse length"],
-    ["rate", "Ping rate"],
-    ["number", "Ping #"],
-    ["scan", "Scan window"],
-    ["gain", "Gain"],
-    ["sos", "Speed of sound"],
-    ["voltage", "5V rail"],
-    ["temp", "CPU / PCB temp"],
+    ["pulse",      "Pulse length"],
+    ["rate",       "Ping rate"],
+    ["number",     "Ping #"],
+    ["scan",       "Scan window"],
+    ["gain",       "Gain"],
+    ["sos",        "Speed of sound"],
+    ["voltage",    "5V rail"],
+    ["temp",       "CPU / PCB temp"],
   ]);
 
   const N = buildRows("rows-nav", [
@@ -60,8 +61,11 @@
     times.push(now);
     while (times.length && now - times[0] > 3000) times.shift();
 
-    const depth = p.distance / 1000 + (App.config?.draft_m || 0);
-    P.depth.textContent = fmt(depth, 2, " m");
+    const rawDepth  = p.distance / 1000;                           // sonar distance (no correction)
+    const corrDepth = rawDepth + (App.config?.lever_z_m || 0);     // depth from surface
+
+    P.depth.textContent    = fmt(corrDepth, 2, " m");              // corrected depth from surface
+    P.rawdepth.textContent = fmt(rawDepth,  2, " m");              // raw sonar distance
     P.confidence.textContent = `${p.confidence} %`;
     P.confidence.className = "pval " + (p.confidence >= (App.config?.min_confidence ?? 50) ? "ok" : "err");
     P.pulse.textContent = `${p.transmit_duration} µs`;
@@ -71,7 +75,7 @@
     P.gain.textContent = `${p.gain_setting} (${GAINS[p.gain_setting] ?? "?"}×)`;
 
     document.getElementById("depth-readout").textContent =
-      `${depth.toFixed(2)} m  (${p.confidence}%)`;
+      `${corrDepth.toFixed(2)} m  (${p.confidence}%)`; // echogram header: depth from surface
   });
 
   App.on("device_status", (m) => {

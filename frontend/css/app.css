@@ -168,6 +168,7 @@ main { flex: 1; display: flex; min-height: 0; }
 .rows .plabel { color: var(--muted); }
 .rows .pval { font: 600 13px Consolas, monospace; }
 .rows .pval.big { font-size: 17px; color: var(--accent); }
+.rows .pval.muted-val { font-size: 11px; color: var(--muted); font-weight: 400; }
 .rows .pval.warn { color: var(--warn); }
 .rows .pval.err { color: var(--err); }
 .rows .pval.ok { color: var(--ok); }
@@ -193,12 +194,16 @@ main { flex: 1; display: flex; min-height: 0; }
 .drawer-head { display: flex; align-items: center; justify-content: space-between; }
 .drawer-head h2 { margin: 0; font-size: 16px; }
 .drawer h2 { font-size: 15px; }
-.drawer h3 { font-size: 13px; color: var(--accent); margin: 12px 0 6px;
-  text-transform: uppercase; letter-spacing: .05em; }
-.toggle { margin: 8px 0; }
-#device-info { margin: 6px 0 12px; font-size: 12px; }
+.drawer h3 { font-size: 11px; color: var(--accent); margin: 14px 0 5px;
+  text-transform: uppercase; letter-spacing: .07em; border-bottom: 1px solid var(--border);
+  padding-bottom: 4px; }
+.toggle { margin: 6px 0 10px; }
+.device-info-box {
+  margin: 4px 0 8px; font-size: 12px; background: var(--bg); border: 1px solid var(--border);
+  border-radius: 4px; padding: 6px 8px; min-height: 22px;
+}
 .setting {
-  display: flex; align-items: center; gap: 8px; margin: 9px 0; flex-wrap: wrap;
+  display: flex; align-items: center; gap: 8px; margin: 7px 0; flex-wrap: wrap;
 }
 .setting > label { flex: 0 0 175px; color: var(--muted); }
 .setting > label small { display: block; font-size: 10px; }
@@ -211,6 +216,35 @@ hr { border: none; border-top: 1px solid var(--border); margin: 14px 0; }
 #sonar-msg, #nav-msg { margin-top: 10px; font-size: 12px; min-height: 18px; }
 #sonar-msg.ok, #nav-msg.ok { color: var(--ok); }
 #sonar-msg.err, #nav-msg.err { color: var(--err); }
+
+/* Actions row (sonar drawer footer) */
+.actions-row { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+
+/* Lever arm block */
+.lever-arm-block { margin: 2px 0 8px; }
+.lever-diagrams { margin-bottom: 8px; }
+.lever-diagram {
+  font: 11px/1.55 Consolas, monospace; color: var(--muted);
+  background: var(--bg); border: 1px solid var(--border);
+  border-radius: 4px; padding: 6px 10px; margin: 0;
+  white-space: pre; user-select: none; display: inline-block;
+}
+.lever-grid {
+  display: grid; grid-template-columns: repeat(3, 1fr);
+  gap: 4px 10px; align-items: center; margin: 6px 0;
+  max-width: 340px;
+}
+.lever-lbl {
+  font-size: 11px; color: var(--muted); font-weight: 600; text-align: center;
+}
+.lever-unit {
+  font-size: 11px; color: var(--muted); text-align: center;
+}
+.lever-grid input[type=number] { width: 100%; text-align: center; }
+.lever-cur-row {
+  display: flex; align-items: center; gap: 10px; margin-top: 6px;
+}
+.lever-cur-row .cur { font: 600 12px Consolas, monospace; color: var(--accent); }
 
 #svs-modal {
   position: fixed; inset: 0; z-index: 1700; background: rgba(0,0,0,.5);

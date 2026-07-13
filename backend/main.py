@@ -5,11 +5,40 @@ Env vars:  PING_SIMULATOR=1  auto-connect the built-in sonar simulator
            SONAR_PORT=COM5   auto-connect a real serial port at startup
 """
 import asyncio
+import math
 import os
 import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
+
+_R_EARTH = 6_371_000.0  # mean Earth radius (m)
+
+
+def _apply_lever_arm(
+    lat: float, lon: float,
+    roll_deg: float, pitch_deg: float, heading_deg: float,
+    x_b: float, y_b: float, z_b: float,
+):
+    """Rotate a body-frame lever arm vector to NED and return the corrected
+    sonar (lat, lon) and the NED vertical offset (positive = deeper).
+
+    Body-frame convention: X forward+, Y starboard+, Z down+.
+    Rotation order: ZYX Euler (heading applied first, then pitch, then roll).
+    """
+    r = math.radians(roll_deg)
+    p = math.radians(pitch_deg)
+    h = math.radians(heading_deg)
+    cr, sr = math.cos(r), math.sin(r)
+    cp, sp = math.cos(p), math.sin(p)
+    ch, sh = math.cos(h), math.sin(h)
+    # Body → NED rotation matrix (ZYX Euler)
+    dN = ch * cp * x_b + (ch * sp * sr - sh * cr) * y_b + (ch * sp * cr + sh * sr) * z_b
+    dE = sh * cp * x_b + (sh * sp * sr + ch * cr) * y_b + (sh * sp * cr - ch * sr) * z_b
+    dD = -sp * x_b + cp * sr * y_b + cp * cr * z_b
+    sonar_lat = lat + math.degrees(dN / _R_EARTH)
+    sonar_lon = lon + math.degrees(dE / (_R_EARTH * math.cos(math.radians(lat))))
+    return sonar_lat, sonar_lon, dD
 
 from fastapi import Body, FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -98,13 +127,33 @@ def _handle_matches(results):
         conf_ok = conf >= cfg.min_confidence
         valid = reason is None and navi is not None and conf_ok
         rreason = reason if reason else (None if conf_ok else "low_confidence")
-        depth = ping["distance"] / 1000.0 + cfg.draft_m
+
+        c = cfg.to_dict()
+        x_b = float(c.get("lever_x_m") or 0.0)
+        y_b = float(c.get("lever_y_m") or 0.0)
+        z_b = float(c.get("lever_z_m") or 0.0)
+
+        if navi is not None:
+            sonar_lat, sonar_lon, dD = _apply_lever_arm(
+                navi["lat"], navi["lon"],
+                float(navi.get("roll") or 0.0),
+                float(navi.get("pitch") or 0.0),
+                float(navi.get("heading") or 0.0),
+                x_b, y_b, z_b,
+            )
+        else:
+            sonar_lat, sonar_lon, dD = None, None, z_b
+
+        depth = ping["distance"] / 1000.0 + dD
+
+        lever = {"sonar_lat": sonar_lat, "sonar_lon": sonar_lon,
+                 "lever_x_m": x_b, "lever_y_m": y_b, "lever_z_m": z_b}
 
         if navi is not None and reason is None:
-            # position is reliable -> store sounding (grid filters by confidence)
-            grid.add_point(navi["lat"], navi["lon"], depth, conf)
+            # use lever-arm corrected position for the depth grid
+            grid.add_point(sonar_lat, sonar_lon, depth, conf)
 
-        csvlog.write(ping, navi, depth, gap, valid, rreason)
+        csvlog.write(ping, navi, depth, gap, valid, rreason, lever=lever)
 
         hub.emit({
             "type": "match",
@@ -114,8 +163,10 @@ def _handle_matches(results):
             "confidence": conf,
             "valid": valid,
             "reason": rreason,
-            "lat": navi.get("lat") if navi else None,
-            "lon": navi.get("lon") if navi else None,
+            "lat": sonar_lat,   # lever-arm corrected sonar position
+            "lon": sonar_lon,
+            "crp_lat": navi.get("lat") if navi else None,
+            "crp_lon": navi.get("lon") if navi else None,
         })
 
 

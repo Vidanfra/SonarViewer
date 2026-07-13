@@ -9,8 +9,14 @@ COLUMNS = [
     "utc_ping", "utc_nav", "ping_number",
     "distance_mm", "depth_m", "confidence_pct", "transmit_duration_us",
     "scan_start_mm", "scan_length_mm", "gain_setting",
-    "lat", "lon", "heading_deg", "course_deg", "speed", "altitude_m",
+    # CRP (GPS antenna) position
+    "crp_lat", "crp_lon",
+    "heading_deg", "course_deg", "speed", "altitude_m",
     "roll_deg", "pitch_deg", "nav_source",
+    # Lever-arm corrected sonar position (reprocessable from crp + lever + attitude)
+    "sonar_lat", "sonar_lon",
+    # Lever arm offsets used at recording time (body-frame: X fwd+, Y stbd+, Z down+)
+    "lever_x_m", "lever_y_m", "lever_z_m",
     "match_gap_s", "valid", "reject_reason",
     "profile_data",
 ]
@@ -18,9 +24,12 @@ COLUMNS = [
 # Category of each column so recording can optionally drop navigation and/or
 # the water-column profile. "base" columns are always written.
 COLUMN_CATEGORY = {
-    "utc_nav": "nav", "lat": "nav", "lon": "nav", "heading_deg": "nav",
-    "course_deg": "nav", "speed": "nav", "altitude_m": "nav",
+    "utc_nav": "nav",
+    "crp_lat": "nav", "crp_lon": "nav",
+    "heading_deg": "nav", "course_deg": "nav", "speed": "nav", "altitude_m": "nav",
     "roll_deg": "nav", "pitch_deg": "nav", "nav_source": "nav",
+    "sonar_lat": "nav", "sonar_lon": "nav",
+    "lever_x_m": "nav", "lever_y_m": "nav", "lever_z_m": "nav",
     "profile_data": "profile",
 }
 
@@ -113,11 +122,12 @@ class CsvLogger:
             return {"active": self.active, "file": self.file, "rows": self.rows}
 
     def write(self, ping: dict, nav: dict | None, depth_m: float,
-              gap_s, valid: bool, reason: str | None):
+              gap_s, valid: bool, reason: str | None, lever: dict | None = None):
         with self._lock:
             if not self.active or self._writer is None:
                 return
             n = nav or {}
+            lv = lever or {}
             values = {
                 "utc_ping": _iso(ping.get("t")), "utc_nav": _iso(n.get("t")),
                 "ping_number": ping.get("ping_number"),
@@ -127,11 +137,16 @@ class CsvLogger:
                 "scan_start_mm": ping.get("scan_start"),
                 "scan_length_mm": ping.get("scan_length"),
                 "gain_setting": ping.get("gain_setting"),
-                "lat": _fmt(n.get("lat"), 8), "lon": _fmt(n.get("lon"), 8),
+                "crp_lat": _fmt(n.get("lat"), 8), "crp_lon": _fmt(n.get("lon"), 8),
                 "heading_deg": _fmt(n.get("heading"), 2), "course_deg": _fmt(n.get("course"), 2),
                 "speed": _fmt(n.get("speed"), 3), "altitude_m": _fmt(n.get("altitude"), 2),
                 "roll_deg": _fmt(n.get("roll"), 2), "pitch_deg": _fmt(n.get("pitch"), 2),
                 "nav_source": n.get("source") or "",
+                "sonar_lat": _fmt(lv.get("sonar_lat"), 8),
+                "sonar_lon": _fmt(lv.get("sonar_lon"), 8),
+                "lever_x_m": _fmt(lv.get("lever_x_m"), 4),
+                "lever_y_m": _fmt(lv.get("lever_y_m"), 4),
+                "lever_z_m": _fmt(lv.get("lever_z_m"), 4),
                 "match_gap_s": _fmt(gap_s, 3), "valid": int(bool(valid)),
                 "reject_reason": reason or "",
                 "profile_data": _fmt_profile(ping.get("profile")),
@@ -174,8 +189,10 @@ def load_datagram(path: Path, max_points: int = 20000) -> dict:
             reader = _csv.DictReader(fh)
             for r in reader:
                 try:
-                    lat = r.get("lat")
-                    lon = r.get("lon")
+                    # New files: sonar_lat/sonar_lon (lever-arm corrected).
+                    # Legacy files: lat/lon (GPS CRP position).
+                    lat = r.get("sonar_lat") or r.get("crp_lat") or r.get("lat")
+                    lon = r.get("sonar_lon") or r.get("crp_lon") or r.get("lon")
                     if not lat or not lon:
                         continue
                     depth = float(r.get("depth_m") or 0.0)
@@ -233,8 +250,8 @@ def load_echogram(path: Path, max_pings: int = 200000) -> dict:
                     continue
                 if not prof:
                     continue
-                lat = r.get("lat")
-                lon = r.get("lon")
+                lat = r.get("sonar_lat") or r.get("crp_lat") or r.get("lat")
+                lon = r.get("sonar_lon") or r.get("crp_lon") or r.get("lon")
                 try:
                     latf = float(lat) if lat else None
                     lonf = float(lon) if lon else None

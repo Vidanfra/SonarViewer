@@ -244,11 +244,13 @@
     <h2>Sonar settings</h2>
     <button class="mini" id="btn-close-sonar">&#10005;</button>
   </div>
-  <div id="device-info" class="muted">not connected</div>
 
+  <h3>Device</h3>
+  <div id="device-info" class="muted device-info-box">not connected</div>
   <label class="chk toggle"><input type="checkbox" id="in-apply-saved" checked>
     Remember settings &amp; re-apply on connect</label>
 
+  <h3>Acoustics</h3>
   <div class="setting">
     <label>Speed of sound (m/s)</label>
     <span class="cur" id="cur-sos">—</span>
@@ -300,23 +302,49 @@
     <span class="cur" id="cur-pulse">—</span>
   </div>
 
-  <div class="setting">
-    <label>Transducer draft (m) <small>added to sonar distance</small></label>
-    <span class="cur" id="cur-draft">—</span>
-    <input type="number" id="in-draft" min="0" max="10" step="0.05" value="0">
-    <button id="btn-draft" class="btn-set">Set</button>
+  <h3>Installation — lever arm</h3>
+  <p class="muted small" style="margin:0 0 6px">
+    Body-frame offset CRP → transducer face. Applied with roll / pitch / heading for depth &amp; position correction.
+  </p>
+  <div class="lever-arm-block">
+    <div class="lever-diagrams">
+      <pre class="lever-diagram">
+  TOP VIEW          SIDE VIEW
+                    surface ───── 0 m
+   BOW (X+)              │ Z lever_z
+     ↑               sonar ─── lever_z m
+Y- ──●── Y+               │
+     │ CRP                ↓ Z+ (depth)
+     ↓
+   STERN</pre>
+    </div>
+    <div class="lever-grid">
+      <span class="lever-lbl">X  fwd+</span>
+      <span class="lever-lbl">Y  stbd+</span>
+      <span class="lever-lbl">Z  down+</span>
+      <input type="number" id="in-lever-x" step="0.001" value="0" placeholder="0.000">
+      <input type="number" id="in-lever-y" step="0.001" value="0" placeholder="0.000">
+      <input type="number" id="in-lever-z" step="0.001" value="0" placeholder="0.000">
+      <span class="lever-unit">m</span>
+      <span class="lever-unit">m</span>
+      <span class="lever-unit">m</span>
+    </div>
+    <div class="lever-cur-row">
+      <span class="cur" id="cur-lever">—</span>
+      <button id="btn-lever" class="primary">Save offsets</button>
+    </div>
   </div>
 
   <hr>
-  <div class="setting">
+  <h3>Actions</h3>
+  <div class="actions-row">
     <button id="btn-all-auto" class="primary">All Auto</button>
-    <button id="btn-factory" class="danger">Restore factory defaults</button>
-    <button id="btn-refresh-settings" class="mini">Re-read from device</button>
+    <button id="btn-factory" class="danger">Factory defaults</button>
+    <button id="btn-refresh-settings" class="mini">Re-read device</button>
   </div>
-  <p class="muted small">Factory restore re-applies the documented defaults
-  (auto mode, 1500 m/s, 100 ms interval, output enabled). The Ping1D also
-  resets itself on every power cycle — saved settings are re-applied
-  automatically on connect when the option above is enabled.</p>
+  <p class="muted small">Factory restore re-applies documented defaults
+    (auto mode, 1500 m/s, 100 ms, output enabled). The Ping1D resets on every
+    power cycle — saved settings are re-applied automatically on connect.</p>
 
   <div id="sonar-msg"></div>
 </div>
@@ -436,10 +464,10 @@
 </div>
 
 <script src="/static/vendor/leaflet/leaflet.js"></script>
-<script src="/static/js/app.js?v=20260713b"></script>
-<script src="/static/js/panel.js?v=20260713b"></script>
-<script src="/static/js/waterfall.js?v=20260713e"></script>
-<script src="/static/js/settings.js?v=20260713b"></script>
-<script src="/static/js/map.js?v=20260713b"></script>
+<script src="/static/js/app.js?v=20260713c"></script>
+<script src="/static/js/panel.js?v=20260713c"></script>
+<script src="/static/js/waterfall.js?v=20260713f"></script>
+<script src="/static/js/settings.js?v=20260713c"></script>
+<script src="/static/js/map.js?v=20260713c"></script>
 </body>
 </html>

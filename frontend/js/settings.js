@@ -115,17 +115,26 @@
     loadSonar();
   };
 
-  /* ── sonar-side app config (draft, persistent memory) ─ */
+  /* ── sonar-side app config (lever arm + persistent memory) ─ */
   async function loadSonarConfig() {
     const c = await App.api("/api/config");
     App.config = c;
-    $("cur-draft").textContent = (+c.draft_m).toFixed(2);
-    $("in-draft").value = c.draft_m;
+    const x = (+c.lever_x_m).toFixed(3);
+    const y = (+c.lever_y_m).toFixed(3);
+    const z = (+c.lever_z_m).toFixed(3);
+    $("cur-lever").textContent = `X ${x} m  Y ${y} m  Z ${z} m`;
+    $("in-lever-x").value = c.lever_x_m;
+    $("in-lever-y").value = c.lever_y_m;
+    $("in-lever-z").value = c.lever_z_m;
     $("in-apply-saved").checked = c.apply_saved_on_connect !== false;
   }
-  $("btn-draft").onclick = async () => {
-    await App.api("/api/config", "POST", { draft_m: parseFloat($("in-draft").value) || 0 });
-    sMsg("Transducer draft updated.");
+  $("btn-lever").onclick = async () => {
+    await App.api("/api/config", "POST", {
+      lever_x_m: parseFloat($("in-lever-x").value) || 0,
+      lever_y_m: parseFloat($("in-lever-y").value) || 0,
+      lever_z_m: parseFloat($("in-lever-z").value) || 0,
+    });
+    sMsg("Lever arm offsets saved.");
     loadSonarConfig();
   };
   $("in-apply-saved").onchange = async (e) => {

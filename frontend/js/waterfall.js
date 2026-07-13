@@ -89,6 +89,18 @@
     axc.clearRect(0, 0, ax.width, ax.height);
     axc.fillStyle = "#0d1116";
     axc.fillRect(0, 0, ax.width, ax.height);
+
+    /* grey blind-zone band (surface → lever-arm Z) */
+    const leverZ = App.config?.lever_z_m || 0;
+    if (leverZ > 0.001) {
+      const y0 = Math.max(0, Math.round(depthToY(0)));
+      const y1 = Math.min(ax.height, Math.round(depthToY(leverZ)));
+      if (y1 > y0) {
+        axc.fillStyle = "rgba(90,100,115,0.35)";
+        axc.fillRect(0, y0, ax.width, y1 - y0);
+      }
+    }
+
     axc.strokeStyle = "#39424d";
     axc.fillStyle = "#8b98a5";
     axc.font = "10px Consolas, monospace";
@@ -195,22 +207,28 @@
 
   /* ── build a 1-px column for a ping (uses current resY / panDepth) ─── */
   function buildColumnImageData(p) {
-    const start = p.scan_start / 1000;
+    const leverZ = App.config?.lever_z_m || 0;
+    const start = p.scan_start / 1000 + leverZ;   // shifted to depth-from-surface
     const len = p.scan_length / 1000;
     const end = start + len;
-    const dist = p.distance / 1000;
+    const dist = p.distance / 1000 + leverZ;       // sounding depth from surface
     const prof = p.profile || [];
     const n = prof.length || 1;
     const col = colCtx.createImageData(1, H);
     const data = col.data;
     for (let r = 0; r < H; r++) {
       const depth = panDepth + r / resY;
+      const o = r * 4;
+      if (leverZ > 0.001 && depth < leverZ) {
+        /* grey blind zone: transducer is here, no acoustic data */
+        data[o] = 38; data[o + 1] = 44; data[o + 2] = 54; data[o + 3] = 255;
+        continue;
+      }
       let v = 0;
       if (depth >= start && depth <= end && len > 0) {
         const raw = prof[Math.min(n - 1, Math.round((depth - start) / len * (n - 1)))] | 0;
         v = scaleAmplitude(raw);
       }
-      const o = r * 4;
       data[o] = R[v]; data[o + 1] = G[v]; data[o + 2] = B[v]; data[o + 3] = 255;
     }
     const dr = Math.round(depthToY(dist));
@@ -228,7 +246,8 @@
   function onPing(p) {
     if (playback) return;               // playback mode ignores live pings
     lastLivePing = p;
-    const scanEnd = (p.scan_start + p.scan_length) / 1000;
+    const leverZ = App.config?.lever_z_m || 0;
+    const scanEnd = (p.scan_start + p.scan_length) / 1000 + leverZ;  // depth from surface
     const cw = Math.max(1, Math.round(resX));
     /* scroll the scan-end buffer left with the canvas */
     scanEnds.copyWithin(0, cw);
@@ -257,9 +276,10 @@
     ascx.fillStyle = "#05070a";
     ascx.fillRect(0, 0, w, h);
     if (!p) return;
-    const start = p.scan_start / 1000;
+    const leverZ = App.config?.lever_z_m || 0;
+    const start = p.scan_start / 1000 + leverZ;   // depth from surface
     const len = p.scan_length / 1000;
-    const dist = p.distance / 1000;
+    const dist = p.distance / 1000 + leverZ;       // depth from surface
     const prof = p.profile || [];
     if (prof.length && len > 0) {
       ascx.strokeStyle = "#41b0ff";
@@ -314,10 +334,12 @@
     const centerIdx = Math.min(n - 1, Math.max(0, Math.round(first + (W / 2) / cw)));
     const cp = pings[centerIdx];
     if (cp) {
+      const leverZ = App.config?.lever_z_m || 0;
+      const corrDist = cp.distance / 1000 + leverZ;
       if (cp.lat != null && cp.lon != null)
-        App.emit("echo_cursor", { lat: cp.lat, lon: cp.lon, depth: cp.distance / 1000 });
+        App.emit("echo_cursor", { lat: cp.lat, lon: cp.lon, depth: corrDist });
       drawAscan(cp);
-      $("depth-readout").textContent = `${(cp.distance / 1000).toFixed(2)} m`;
+      $('depth-readout').textContent = `${corrDist.toFixed(2)} m`;
       $("wf-pb-info").textContent = `ping ${centerIdx + 1}/${n}`
         + (cp.t ? " · " + new Date(cp.t * 1000).toLocaleTimeString([], { hour12: false }) : "");
     }
@@ -327,9 +349,10 @@
 
   function enterPlayback(res) {
     const pings = res.pings || [];
-    let totalDepth = 2;
+    const leverZ = App.config?.lever_z_m || 0;
+    let totalDepth = 2 + leverZ;
     for (const p of pings)
-      totalDepth = Math.max(totalDepth, (p.scan_start + p.scan_length) / 1000);
+      totalDepth = Math.max(totalDepth, (p.scan_start + p.scan_length) / 1000 + leverZ);
     playback = { name: res.name, pings, totalDepth };
     playXpan = 1;                  // start at the most recent ping
     panDepth = 0;
@@ -386,8 +409,9 @@
       const centerIdx = Math.min(n - 1, Math.max(0, Math.round(first + (W / 2) / resX)));
       const cp = playback.pings[centerIdx];
       if (!cp) return;
-      const scanStart = cp.scan_start / 1000;
-      const scanEnd   = (cp.scan_start + cp.scan_length) / 1000;
+      const leverZ = App.config?.lever_z_m || 0;
+      const scanStart = cp.scan_start / 1000 + leverZ;
+      const scanEnd   = (cp.scan_start + cp.scan_length) / 1000 + leverZ;
       const scanRange = Math.max(0.1, scanEnd - scanStart);
       resY     = Math.min(120, Math.max(10, H / scanRange));
       panDepth = scanStart;
@@ -406,7 +430,8 @@
         let maxSE = 0;
         for (let i = 0; i < W; i++) if (scanEnds[i] > maxSE) maxSE = scanEnds[i];
         if (maxSE < 0.1 && lastLivePing)
-          maxSE = (lastLivePing.scan_start + lastLivePing.scan_length) / 1000;
+          maxSE = (lastLivePing.scan_start + lastLivePing.scan_length) / 1000
+                  + (App.config?.lever_z_m || 0);
         if (maxSE > 0.1) {
           setResYLive(Math.min(120, Math.max(10, H / maxSE)));
           updateResDisplays();

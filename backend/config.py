@@ -9,8 +9,12 @@ DEFAULTS = {
     "nav_protocol": "udp",     # udp | tcp (real mode)
     "nav_host": "0.0.0.0",     # bind host (udp) / connect host (tcp)
     "nav_port": 9000,
-    # Depth referencing
-    "draft_m": 0.0,            # transducer face depth below waterline (added to sonar distance)
+    # Lever arm: body-frame offset from CRP to sonar transducer face.
+    # Sign convention: X forward positive, Y starboard positive, Z down positive.
+    # Applied together with vessel roll / pitch / heading to correct depth and position.
+    "lever_x_m": 0.0,   # CRP → sonar, forward positive (m)
+    "lever_y_m": 0.0,   # CRP → sonar, starboard positive (m)
+    "lever_z_m": 0.0,   # CRP → sonar, down positive (m)
     # Ping validity
     "min_confidence": 50,      # % threshold for a ping to be considered valid
     # Nav <-> ping time matching
