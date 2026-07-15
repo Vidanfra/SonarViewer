@@ -17,6 +17,35 @@ import time
 
 GAIN_VALUES = [0.6, 1.8, 5.5, 12.9, 30.2, 66.1, 144.0]
 
+
+def _patch_brping_ping1d_defs():
+    """Work around a brping library bug where message definitions from other
+    device families (S500, etc.) overwrite Ping1D definitions that share the
+    same numeric message id.
+
+    brping builds a single ``payload_dict_all`` by merging every device family
+    in sequence; families loaded after Ping1D clobber IDs 1200, 1203, 1204,
+    1206, 1207, 1211 and 1213 with different field names/formats. That makes the
+    parser decode Ping1D replies into the wrong attributes (or the wrong byte
+    count), so every ``get_*``/``set_*`` readback raises ``AttributeError``
+    (e.g. ``'Ping1D' object has no attribute '_speed_of_sound'``) and the 2-byte
+    processor-temperature message (1213) fails to unpack as 4 bytes.
+
+    Re-applying the Ping1D table over ``payload_dict_all`` restores the correct
+    definitions. The dict is shared by reference across ``definitions`` and
+    ``pingmessage`` (and thus ``PingDevice.handle_message``), so an in-place
+    update fixes every parser. This viewer only ever talks to a Ping1D, so
+    giving Ping1D precedence has no downside here. Idempotent.
+    """
+    try:
+        from brping import definitions
+    except Exception:
+        return
+    all_defs = getattr(definitions, "payload_dict_all", None)
+    ping1d_defs = getattr(definitions, "payload_dict_ping1d", None)
+    if isinstance(all_defs, dict) and isinstance(ping1d_defs, dict):
+        all_defs.update(ping1d_defs)
+
 # Documented factory defaults (Ping Sonar Technical Guide). The device has no
 # factory-reset message; every setting except device ID resets on power cycle.
 FACTORY_DEFAULTS = [
@@ -210,6 +239,7 @@ class PingService:
         if port.upper() == "SIM":
             return SimulatedPing1D()
         from brping import Ping1D
+        _patch_brping_ping1d_defs()
         dev = Ping1D()
         if hasattr(dev, "connect_serial"):
             dev.connect_serial(port, baud)
