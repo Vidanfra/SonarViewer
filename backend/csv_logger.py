@@ -9,6 +9,7 @@ COLUMNS = [
     "utc_ping", "utc_nav", "ping_number",
     "distance_mm", "depth_m", "confidence_pct", "transmit_duration_us",
     "scan_start_mm", "scan_length_mm", "gain_setting",
+    "sound_speed_mms", "ping_interval_ms",
     # CRP (GPS antenna) position and attitude
     "crp_lat", "crp_lon",
     "heading_deg", "course_deg", "speed", "altitude_crp",
@@ -142,6 +143,8 @@ class CsvLogger:
                 "scan_start_mm": ping.get("scan_start"),
                 "scan_length_mm": ping.get("scan_length"),
                 "gain_setting": ping.get("gain_setting"),
+                "sound_speed_mms": ping.get("sound_speed_mms"),
+                "ping_interval_ms": ping.get("ping_interval_ms"),
                 "crp_lat": _fmt(n.get("lat"), 8), "crp_lon": _fmt(n.get("lon"), 8),
                 "heading_deg": _fmt(n.get("heading"), 2), "course_deg": _fmt(n.get("course"), 2),
                 "speed": _fmt(n.get("speed"), 3), "altitude_crp": _fmt(n.get("altitude"), 3),

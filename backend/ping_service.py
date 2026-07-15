@@ -205,6 +205,9 @@ class PingService:
         self.port = None
         self.baud = None
         self.info: dict = {}
+        # Cached device settings stamped on every ping message
+        self._sound_speed_mms: int | None = None   # mm/s
+        self._ping_interval_ms: int | None = None  # ms
 
     # -- lifecycle ---------------------------------------------------------
     def connect(self, port: str, baud: int = 115200) -> dict:
@@ -263,6 +266,10 @@ class PingService:
             self.info = self._read_static_info()
         except Exception:
             self.info = {}
+        # Seed the cached settings so the very first pings already carry them.
+        dyn = self._read_dynamic_info()
+        self._sound_speed_mms = dyn.get("speed_of_sound")
+        self._ping_interval_ms = dyn.get("ping_interval")
         self.emit({"type": "status",
                    "serial": {"connected": True, "port": port, "baud": baud,
                               "info": self.info,
@@ -297,13 +304,20 @@ class PingService:
                     "scan_length": int(prof["scan_length"]),
                     "gain_setting": int(prof["gain_setting"]),
                     "profile": list(prof["profile_data"]),
+                    "sound_speed_mms": self._sound_speed_mms,
+                    "ping_interval_ms": self._ping_interval_ms,
                 })
             else:
                 time.sleep(0.02)
 
             if time.time() - last_status > 5.0:
                 last_status = time.time()
-                self.emit({"type": "device_status", "values": self._read_dynamic_info()})
+                dyn = self._read_dynamic_info()
+                if "speed_of_sound" in dyn:
+                    self._sound_speed_mms = dyn["speed_of_sound"]
+                if "ping_interval" in dyn:
+                    self._ping_interval_ms = dyn["ping_interval"]
+                self.emit({"type": "device_status", "values": dyn})
 
         self.connected = False
         self.device = None
@@ -388,9 +402,13 @@ class PingService:
             if key == "speed_of_sound":
                 ok = d.set_speed_of_sound(int(value))
                 rb = self._safe(d.get_speed_of_sound, "speed_of_sound")
+                if rb.get("speed_of_sound") is not None:
+                    self._sound_speed_mms = rb["speed_of_sound"]
             elif key == "ping_interval":
                 ok = d.set_ping_interval(int(value))
                 rb = self._safe(d.get_ping_interval, "ping_interval")
+                if rb.get("ping_interval") is not None:
+                    self._ping_interval_ms = rb["ping_interval"]
             elif key == "gain_setting":
                 ok = d.set_gain_setting(int(value))
                 rb = self._safe(d.get_gain_setting, "gain_setting")
