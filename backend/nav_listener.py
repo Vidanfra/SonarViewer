@@ -5,6 +5,9 @@ Payload (newline JSON, one object per datagram), e.g.:
    "state_altitude": ..., "state_speed": ..., "state_course": ..., "state_heading": ...,
    "state_roll": ..., "state_pitch": ..., "state_yaw": ...,
    "state_heading_status": ..., "state_source": ...}
+  CRP-referenced variants are also accepted: state_gnss_lat_crp,
+  state_gnss_lon_crp, state_gnss_altitude_crp, state_roll_crp,
+  state_pitch_crp, state_yaw_crp.
 
 The boat's ControlUSV JsonBroadcaster can broadcast over UDP or act as a TCP
 server. This module can therefore BIND a UDP port, CONNECT to a TCP server, or
@@ -27,6 +30,18 @@ def parse_iso_utc(ts: str) -> float | None:
         return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
     except Exception:
         return None
+
+
+def _pick(obj: dict, *keys):
+    """First non-null value among `keys`. ControlUSV's JsonBroadcaster may send
+    either the fused fields (state_lat, state_roll, ...) or the CRP-referenced
+    ones (state_gnss_lat_crp, state_roll_crp, ...) depending on its field list.
+    """
+    for k in keys:
+        v = obj.get(k)
+        if v is not None:
+            return v
+    return None
 
 
 # ────────────────────────────────────────────────────────────────────────
@@ -90,15 +105,15 @@ class NavState:
         fix = {
             "t": t_nav if t_nav is not None else t_pc + self.clock_offset,
             "t_pc": t_pc,
-            "lat": obj.get("state_lat"),
-            "lon": obj.get("state_lon"),
-            "altitude": obj.get("state_altitude"),
+            "lat": _pick(obj, "state_lat", "state_gnss_lat_crp"),
+            "lon": _pick(obj, "state_lon", "state_gnss_lon_crp"),
+            "altitude": _pick(obj, "state_altitude", "state_gnss_altitude_crp"),
             "speed": obj.get("state_speed"),
             "course": obj.get("state_course"),
             "heading": obj.get("state_heading"),
-            "roll": obj.get("state_roll"),
-            "pitch": obj.get("state_pitch"),
-            "yaw": obj.get("state_yaw"),
+            "roll": _pick(obj, "state_roll", "state_roll_crp"),
+            "pitch": _pick(obj, "state_pitch", "state_pitch_crp"),
+            "yaw": _pick(obj, "state_yaw", "state_yaw_crp"),
             "heading_status": obj.get("state_heading_status"),
             "source": obj.get("state_source"),
         }
