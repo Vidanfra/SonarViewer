@@ -152,7 +152,8 @@ def _handle_matches(results):
 
         # Depth from surface = sonar distance + static waterline→sonar offset.
         # The lever-arm Z (dD) is NOT used for depth; it is used only for sonar altitude.
-        depth = ping["distance"] / 1000.0 + wl_z
+        range_m = ping["distance"] / 1000.0      # transducer -> seabed (slant range)
+        depth = range_m + wl_z
 
         lever = {
             "sonar_lat": sonar_lat, "sonar_lon": sonar_lon,
@@ -163,7 +164,7 @@ def _handle_matches(results):
 
         if navi is not None and reason is None:
             # use lever-arm corrected horizontal position for the depth grid
-            grid.add_point(sonar_lat, sonar_lon, depth, conf)
+            grid.add_point(sonar_lat, sonar_lon, depth, conf, range_m)
 
         csvlog.write(ping, navi, depth, gap, valid, rreason, lever=lever)
 
@@ -172,6 +173,7 @@ def _handle_matches(results):
             "t": ping["t"],
             "ping_number": ping.get("ping_number"),
             "depth": round(depth, 3),
+            "range": round(range_m, 3),
             "confidence": conf,
             "valid": valid,
             "reason": rreason,
@@ -439,7 +441,8 @@ def api_config_get():
 def api_config_set(payload: dict = Body(...)):
     changed = cfg.update(payload)
     grid_keys = {"cell_size_m", "grid_method", "min_confidence", "max_interp_dist_m",
-                 "palette", "scale_min", "scale_max", "grid_opacity"}
+                 "coverage_mode", "beam_angle_deg",
+                 "palette", "scale_min", "scale_max"}
     if grid_keys & set(changed):
         grid.mark_dirty()
     if {"match_max_gap_s", "match_timeout_s"} & set(changed):
@@ -623,7 +626,9 @@ def api_export_xyz(source: str = "live", name: str | None = None,
         lon = np.array([p["lon"] for p in pts], dtype=float)
         depth = np.array([p["depth"] for p in pts], dtype=float)
         conf = np.array([p["confidence"] for p in pts], dtype=float)
-        elat, elon, edepth = compute_export_rows(lat, lon, depth, conf, c, kind, cell)
+        rng = np.array([p.get("range", p["depth"]) for p in pts], dtype=float)
+        elat, elon, edepth = compute_export_rows(lat, lon, depth, conf, c, kind, cell,
+                                                 ranges=rng)
         src_label = f"datagram file: {path.name} ({len(pts)} valid soundings)"
         # name the export after the source datagram, not the current time
         fname = f"{path.stem}_{kind}.xyz"

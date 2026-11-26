@@ -3,8 +3,15 @@
 Collects matched soundings (lat, lon, depth, confidence), projects them to a
 local metric frame, bins them into cells, interpolates onto a regular grid
 (nearest / linear Delaunay / cubic Clough-Tocher / IDW) and renders a
-geo-referenced RGBA PNG for a Leaflet imageOverlay. Cells farther than
-`max_interp_dist_m` from any sounding are masked to avoid inventing depths.
+geo-referenced RGBA PNG for a Leaflet imageOverlay.
+
+Coverage (which cells are drawn), selected by `coverage_mode`:
+  footprint -> only cells inside the ensonified footprint of a ping. The Ping1D
+               is a single conical beam, so a ping at slant range R covers a
+               circle of radius R * tan(beam_angle / 2) on the seabed (2.2 m at
+               10 m for the 25 deg beam). The map then shows exactly the
+               surveyed area.
+  distance  -> cells closer than `max_interp_dist_m` to any sounding (legacy).
 """
 import io
 import math
@@ -87,14 +94,73 @@ def utm_epsg_for(lat, lon):
     return (32600 if lat >= 0 else 32700) + zone
 
 
-def interpolate_grid(used: np.ndarray, cfg: dict, cell_override=None):
-    """used: Nx>=3 array of [x, y, depth(, conf)] in local metres.
-    Bins into cells, interpolates onto a regular grid, masks far cells.
-    Returns dict with gx, gy, X, Y, Z, cells, cd, cs, method (or None)."""
+def footprint_radius(range_m, beam_angle_deg: float):
+    """Seabed footprint radius (m) of a conical beam at slant range `range_m`."""
+    half = math.radians(max(0.1, min(170.0, float(beam_angle_deg))) / 2.0)
+    return np.maximum(np.asarray(range_m, dtype=float), 0.0) * math.tan(half)
+
+
+def _coverage_mode(cfg: dict) -> str:
+    m = str(cfg.get("coverage_mode", "footprint")).lower()
+    return m if m in ("footprint", "distance") else "footprint"
+
+
+def _footprint_mask(gx, gy, cs, px, py, radii) -> np.ndarray:
+    """Boolean (len(gy), len(gx)) mask of grid nodes inside any footprint circle."""
+    # Each ping covers at least the cell it falls in, even with a tiny radius.
+    r = np.maximum(radii, cs * 0.7072)
+    # Collapse near-duplicate pings (boat stopped / dense sampling): keep the
+    # largest radius per quarter-cell so the ball queries stay cheap.
+    q = cs / 4.0
+    kx = np.floor((px - gx[0]) / q).astype(np.int64)
+    ky = np.floor((py - gy[0]) / q).astype(np.int64)
+    key = kx * 10_000_000 + ky
+    order = np.lexsort((-r, key))           # by key, then largest radius first
+    _, first = np.unique(key[order], return_index=True)
+    sel = order[first]
+    px, py, r = px[sel], py[sel], r[sel]
+
+    mask = np.zeros((len(gy), len(gx)), dtype=bool)
+    X, Y = np.meshgrid(gx, gy)
+    tree = cKDTree(np.c_[X.ravel(), Y.ravel()])
+    hits = tree.query_ball_point(np.c_[px, py], r=r, return_sorted=False)
+    if len(hits):
+        idx = np.fromiter((i for h in hits for i in h), dtype=np.int64)
+        mask.ravel()[idx] = True
+    return mask
+
+
+def interpolate_grid(used: np.ndarray, cfg: dict, cell_override=None,
+                     ranges=None):
+    """used: Nx>=3 array of [x, y, depth, ...] in local metres.
+    ranges: optional per-point sonar slant range (m) used for footprint coverage
+    (defaults to the depth column).
+    Bins into cells, interpolates onto a regular grid, masks uncovered cells.
+    Returns dict with gx, gy, X, Y, Z, cells, cd, cs, method, coverage."""
     x, y, d = used[:, 0], used[:, 1], used[:, 2]
     xmin, xmax = float(x.min()), float(x.max())
     ymin, ymax = float(y.min()), float(y.max())
     cell = max(0.1, float(cell_override if cell_override else cfg["cell_size_m"]))
+
+    coverage = _coverage_mode(cfg)
+    radii = None
+    if coverage == "footprint":
+        rng = d if ranges is None else np.asarray(ranges, dtype=float)
+        radii = footprint_radius(rng, cfg.get("beam_angle_deg", 25.0))
+        # Footprints are only drawn faithfully if cells are smaller than them:
+        # use at most a quarter of the median footprint radius (cell size is a maximum).
+        med_r = float(np.median(radii)) if len(radii) else cell
+        cell = min(cell, max(0.1, med_r / 4.0))
+        # the image must also include the circles hanging over the extent edges
+        reach = float(radii.max()) if len(radii) else 0.0
+    else:
+        # the interpolated band extends max_interp_dist_m around every sounding
+        reach = max(0.0, float(cfg["max_interp_dist_m"]))
+    # Grow the grid by the full coverage reach. Without this the image was cut
+    # at the soundings' bounding box (+2 cells), giving straight N-S / E-W
+    # edges instead of a band parallel to the survey line.
+    xmin, xmax, ymin, ymax = xmin - reach, xmax + reach, ymin - reach, ymax + reach
+
     extent = max(xmax - xmin, ymax - ymin, cell)
     cs = max(cell, extent / MAX_GRID_CELLS)
 
@@ -144,24 +210,32 @@ def interpolate_grid(used: np.ndarray, cfg: dict, cell_override=None):
             Zn = griddata(cells, cd, (X, Y), method="nearest")
             Z = np.where(np.isfinite(Z), Z, Zn)
 
-    tree = cKDTree(cells)
-    dmask, _ = tree.query(gpts, k=1)
-    Z[dmask.reshape(X.shape) > float(cfg["max_interp_dist_m"])] = np.nan
+    if coverage == "footprint":
+        Z[~_footprint_mask(gx, gy, cs, x, y, radii)] = np.nan
+    else:
+        # distance to the nearest real sounding (not to its bin centre)
+        tree = cKDTree(np.c_[x, y])
+        dmask, _ = tree.query(gpts, k=1)
+        Z[dmask.reshape(X.shape) > float(cfg["max_interp_dist_m"])] = np.nan
 
     return {"gx": gx, "gy": gy, "X": X, "Y": Y, "Z": Z,
-            "cells": cells, "cd": cd, "cs": cs, "method": eff_method}
+            "cells": cells, "cd": cd, "cs": cs, "method": eff_method,
+            "coverage": coverage}
 
 
-def compute_export_rows(lat, lon, depth, conf, cfg, kind, cell):
+def compute_export_rows(lat, lon, depth, conf, cfg, kind, cell, ranges=None):
     """Given raw soundings (arrays), return (lat, lon, depth) rows to export.
     kind='raw'  -> soundings passing the confidence filter.
-    kind='grid' -> regular interpolated grid node centres (finite cells)."""
+    kind='grid' -> regular interpolated grid node centres (finite cells).
+    ranges: optional sonar slant range per sounding (footprint coverage)."""
     lat = np.asarray(lat, dtype=float)
     lon = np.asarray(lon, dtype=float)
     depth = np.asarray(depth, dtype=float)
     conf = np.asarray(conf, dtype=float)
     keep = conf >= float(cfg["min_confidence"])
     lat, lon, depth = lat[keep], lon[keep], depth[keep]
+    if ranges is not None:
+        ranges = np.asarray(ranges, dtype=float)[keep]
     if len(lat) == 0:
         return np.array([]), np.array([]), np.array([])
 
@@ -171,7 +245,7 @@ def compute_export_rows(lat, lon, depth, conf, cfg, kind, cell):
     origin = (float(lat[0]), float(lon[0]))
     x, y = project_local(lat, lon, origin)
     used = np.c_[x, y, depth]
-    g = interpolate_grid(used, cfg, cell_override=cell)
+    g = interpolate_grid(used, cfg, cell_override=cell, ranges=ranges)
     if g is None:
         return np.array([]), np.array([]), np.array([])
     X, Y, Z = g["X"], g["Y"], g["Z"]
@@ -231,7 +305,8 @@ class DepthGrid:
         self.cfg = cfg
         self._lock = threading.Lock()
         self.origin: tuple[float, float] | None = None
-        self._pts: list[tuple[float, float, float, float]] = []   # x, y, depth, conf
+        # x, y, depth, conf, sonar slant range
+        self._pts: list[tuple[float, float, float, float, float]] = []
         self._dirty = False
         self._last_render = 0.0
         self._png: bytes | None = None
@@ -251,12 +326,15 @@ class DepthGrid:
                 lo0 + x / (111_320.0 * math.cos(math.radians(la0))))
 
     # -- data -------------------------------------------------------------------
-    def add_point(self, lat: float, lon: float, depth_m: float, conf: float):
+    def add_point(self, lat: float, lon: float, depth_m: float, conf: float,
+                  range_m: float | None = None):
+        """range_m: sonar slant range (transducer -> seabed); defaults to depth."""
         with self._lock:
             if self.origin is None:
                 self.origin = (lat, lon)
             x, y = self._to_xy(lat, lon)
-            self._pts.append((x, y, depth_m, conf))
+            self._pts.append((x, y, depth_m, conf,
+                              depth_m if range_m is None else range_m))
             self._dirty = True
 
     def clear(self):
@@ -289,7 +367,7 @@ class DepthGrid:
             if not force and (not self._dirty
                               or time.time() - self._last_render < RENDER_MIN_PERIOD_S):
                 return
-            pts = np.array(self._pts, dtype=float) if self._pts else np.empty((0, 4))
+            pts = np.array(self._pts, dtype=float) if self._pts else np.empty((0, 5))
             cfg = self.cfg.to_dict()
             self._dirty = False
             self._last_render = time.time()
@@ -332,8 +410,9 @@ class DepthGrid:
         norm = (Z - vmin) / max(vmax - vmin, 1e-6)
 
         palette = cfg.get("palette", DEFAULT_PALETTE)
-        opacity = int(round(float(cfg.get("grid_opacity", 0.75)) * 255))
-        rgba = _colormap(norm, palette, opacity)
+        # Opaque image: the overlay opacity is applied once, by Leaflet
+        # (baking it in here too made 0.75 display as 0.56).
+        rgba = _colormap(norm, palette, 255)
         rgba = np.flipud(rgba)   # row 0 = north (max y)
 
         buf = io.BytesIO()
@@ -351,24 +430,26 @@ class DepthGrid:
             "cell_size_m": round(cs, 2),
             "method": eff_method,
             "palette": palette,
+            "coverage": g["coverage"],
         })
         return buf.getvalue(), meta
 
     # -- shared grid interpolation ------------------------------------------
     def _grid_from_points(self, used: np.ndarray, cfg: dict,
                           cell_override: float | None = None):
-        return interpolate_grid(used, cfg, cell_override)
+        return interpolate_grid(used, cfg, cell_override, ranges=used[:, 4])
 
     # -- XYZ export ----------------------------------------------------------
     def export_rows(self, kind: str = "raw", cell: float | None = None):
         """Return (lat, lon, depth) arrays for the LIVE survey soundings.
         kind='raw' -> valid soundings; kind='grid' -> interpolated grid nodes."""
         with self._lock:
-            pts = np.array(self._pts, dtype=float) if self._pts else np.empty((0, 4))
+            pts = np.array(self._pts, dtype=float) if self._pts else np.empty((0, 5))
             cfg = self.cfg.to_dict()
             origin = self.origin
         if len(pts) == 0 or origin is None:
             return np.array([]), np.array([]), np.array([])
         lat, lon = unproject_local(pts[:, 0], pts[:, 1], origin)
-        return compute_export_rows(lat, lon, pts[:, 2], pts[:, 3], cfg, kind, cell)
+        return compute_export_rows(lat, lon, pts[:, 2], pts[:, 3], cfg, kind, cell,
+                                   ranges=pts[:, 4])
 

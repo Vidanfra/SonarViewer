@@ -4,22 +4,31 @@
 (() => {
   const $ = (id) => document.getElementById(id);
 
-  const map = L.map("map", { zoomControl: true, preferCanvas: true })
+  const map = L.map("map", { zoomControl: true, preferCanvas: true, maxZoom: 23 })
     .setView([39.44, -0.33], 15);
   L.control.scale({ imperial: false }).addTo(map);
 
   const mk = (layer, opts = {}) =>
-    L.tileLayer(`/tiles/${layer}/{z}/{x}/{y}.png`, { maxZoom: 19, ...opts });
+    // tiles stop at maxNativeZoom; beyond it Leaflet enlarges them (over-zoom to z23)
+    L.tileLayer(`/tiles/${layer}/{z}/{x}/{y}.png`, { maxZoom: 23, maxNativeZoom: 19, ...opts });
 
   const base = {
     "Dark": mk("darkgray", { maxNativeZoom: 16 }),   // Esri Dark Gray: tiles up to z16
     "Satellite": mk("sat"),
     "Streets": mk("osm"),
   };
-  const seamark = mk("seamark", { maxZoom: 18 });
+  const seamark = mk("seamark", { maxNativeZoom: 18 });
   base["Dark"].addTo(map);          // black map = default
 
-  const trackLine = L.polyline([], { color: "#2f81f7", weight: 2, opacity: 0.8 });
+  // Own pane above the overlay pane (400: grid image + soundings canvas) and
+  // below the vessel marker (600), so the track is always drawn on top.
+  // The pane gets its own full-map canvas; it must let the mouse through,
+  // otherwise it swallows the hover/tooltips of the soundings underneath.
+  const trackPane = map.createPane("trackPane");
+  trackPane.style.zIndex = 450;
+  trackPane.style.pointerEvents = "none";
+  const trackLine = L.polyline([], { color: "#ff3b30", weight: 2, opacity: 0.9,
+                                     pane: "trackPane", interactive: false });
   const soundings = L.layerGroup();
   const rejected = L.layerGroup();
   const routeLayer = L.layerGroup();
@@ -72,6 +81,7 @@
       }
       sel.value = paletteName;
       updateLegendGradient();
+      $("gc-palette-preview").style.background = paletteGradient(paletteName);
     } catch (e) { /* offline */ }
   }
   function updateLegendGradient() {
@@ -121,20 +131,100 @@
     }
   }).catch(() => {});
 
+  /* ── beam footprint ────────────────────────────────── */
+  // Ping1D: single conical beam -> a ping at slant range R ensonifies a seabed
+  // circle of radius R·tan(beam/2). Mirrors backend depth_grid.footprint_radius.
+  const beamDeg = () => +(App.config?.beam_angle_deg ?? 25);
+  const footprintR = (range, deg = beamDeg()) =>
+    Math.max(0, range) * Math.tan((deg / 2) * Math.PI / 180);
+
+  /* a valid sounding is always drawn as its real-size beam footprint circle,
+     whatever the grid coverage mode (L.circle keeps a ≥1 px radius + stroke,
+     so it stays visible zoomed out) */
+  function soundingMarker(p) {
+    const col = colorFor(p.depth);
+    const range = p.range ?? p.depth;
+    const c = L.circle([p.lat, p.lon], {
+      radius: footprintR(range), weight: 1, color: col, opacity: 0.9,
+      fillColor: col, fillOpacity: 0.35,
+    }).bindTooltip(`${p.depth.toFixed(2)} m (${p.confidence}%)`
+      + ` · footprint Ø ${(2 * footprintR(range)).toFixed(2)} m`);
+    c._depth = p.depth;                       // for recolouring on scale changes
+    return c;
+  }
+
+  /* ── automatic colour scale ────────────────────────── */
+  // Auto mode: same range as the live grid image (so dots and grid match);
+  // without a live grid, the range of the soundings shown on the map.
+  let gridRange = null;                            // [min, max] from /api/grid/meta
+  let liveMin = Infinity, liveMax = -Infinity;     // running range of live soundings
+  let fileRange = null;                            // range of the loaded datagram
+
+  function soundingsRange() {
+    let lo = liveMin, hi = liveMax;
+    if (fileRange) { lo = Math.min(lo, fileRange[0]); hi = Math.max(hi, fileRange[1]); }
+    return Number.isFinite(lo) && Number.isFinite(hi) ? [lo, hi] : null;
+  }
+
+  function recolorSoundings() {
+    const re = (l) => {
+      if (l._depth == null) return;
+      const col = colorFor(l._depth);
+      l.setStyle({ color: col, fillColor: col });
+    };
+    soundings.eachLayer(re);
+    datagramLayer.eachLayer(re);
+  }
+
+  function updateLegend() {
+    updateLegendGradient();
+    $("legend-min").textContent = `${(+dScale.min).toFixed(2)} m`;
+    $("legend-max").textContent = `${(+dScale.max).toFixed(2)} m`;
+    const shown = (gridOverlay && gridVisible) || sndPts.length > 0 || !!loadedDatagram;
+    $("legend").classList.toggle("hidden", !shown);
+  }
+
+  function updateAutoScale() {
+    if (!dScale.auto) return;
+    const r = gridRange || soundingsRange();
+    if (!r) return;
+    const min = Math.round(r[0] * 100) / 100, max = Math.round(r[1] * 100) / 100;
+    if (min === dScale.min && max === dScale.max) return;
+    dScale = { min, max, auto: true };
+    recolorSoundings();
+    updateLegend();
+  }
+  function setScaleMode(auto, min, max) {
+    if (auto) {
+      const prev = dScale;
+      dScale = { min: NaN, max: NaN, auto: true };     // force a recompute
+      updateAutoScale();
+      if (!Number.isFinite(dScale.min)) dScale = { ...prev, auto: true };
+    } else if (dScale.auto || dScale.min !== min || dScale.max !== max) {
+      dScale = { min, max, auto: false };
+      recolorSoundings();
+      updateLegend();
+    }
+  }
+
   /* ── live soundings ────────────────────────────────── */
   const sndPts = [], rejPts = [];
   App.on("match", (m) => {
     if (m.lat == null || m.lon == null) return;
     if (m.valid) {
-      const c = L.circleMarker([m.lat, m.lon], {
-        radius: 3, weight: 0, fillOpacity: 0.85, fillColor: colorFor(m.depth),
-      }).bindTooltip(`${m.depth.toFixed(2)} m (${m.confidence}%)`);
+      const c = soundingMarker(m);
+      c._snd = { lat: m.lat, lon: m.lon, depth: m.depth, range: m.range,
+                 confidence: m.confidence };            // kept for restyling
       soundings.addLayer(c); sndPts.push(c);
       if (sndPts.length > 4000) soundings.removeLayer(sndPts.shift());
+      if (m.confidence >= (App.config?.min_confidence ?? 0)) {
+        liveMin = Math.min(liveMin, m.depth); liveMax = Math.max(liveMax, m.depth);
+      }
     } else {
       const c = L.circleMarker([m.lat, m.lon], {
         radius: 3, weight: 1, color: "#777", fillColor: "#555", fillOpacity: 0.6,
-      }).bindTooltip(`rejected: ${m.reason} (${m.confidence}%)`);
+      }).bindTooltip(`rejected: ${m.depth != null ? m.depth.toFixed(2) + " m" : "—"}`
+        + ` (${m.confidence}%) · ${m.reason}`);
       rejected.addLayer(c); rejPts.push(c);
       if (rejPts.length > 2000) rejected.removeLayer(rejPts.shift());
     }
@@ -143,12 +233,15 @@
   /* ── depth grid overlay ────────────────────────────── */
   let gridVersion = -1;
   async function refreshGrid() {
-    if (!gridVisible) return;
     try {
+      // fetched even when the grid is hidden: it drives the sounding colours
       const meta = await App.api("/api/grid/meta");
-      if (!meta.bounds || meta.version === gridVersion) return;
+      gridRange = meta.bounds && meta.depth_min != null
+        ? [meta.depth_min, meta.depth_max] : null;
+      updateAutoScale();
+      if (!gridVisible || !meta.bounds || meta.version === gridVersion) return;
       gridVersion = meta.version;
-      if (dScale.auto) dScale = { min: meta.scale_min, max: meta.scale_max, auto: true };
+      showGridStatus(meta);
       const url = `/api/grid.png?v=${meta.version}`;
       const op = App.config?.grid_opacity ?? 0.75;
       if (!gridOverlay) {
@@ -158,10 +251,7 @@
         gridOverlay.setBounds(meta.bounds);
         gridOverlay.setOpacity(op);
       }
-      $("legend").classList.remove("hidden");
-      updateLegendGradient();
-      $("legend-min").textContent = `${dScale.min} m`;
-      $("legend-max").textContent = `${dScale.max} m`;
+      updateLegend();
     } catch (e) { /* server busy */ }
   }
   setInterval(refreshGrid, 3000);
@@ -173,7 +263,7 @@
       if (gridVisible) { gridOverlay.addTo(map); refreshGrid(); }
       else map.removeLayer(gridOverlay);
     }
-    $("legend").classList.toggle("hidden", !gridVisible || !gridOverlay);
+    updateLegend();
   };
   $("gc-showpts").onchange = (e) =>
     e.target.checked ? soundings.addTo(map) : map.removeLayer(soundings);
@@ -212,54 +302,132 @@
   $("log-nav").onchange = (e) =>
     App.api("/api/config", "POST", { log_navigation: e.target.checked });
 
-  /* ── grid params ───────────────────────────────────── */
+  /* ── grid params panel ─────────────────────────────── */
+  const getCoverage = () =>
+    document.querySelector('input[name="gc-coverage"]:checked')?.value || "footprint";
+  function setCoverage(mode) {
+    for (const r of document.querySelectorAll('input[name="gc-coverage"]')) r.checked = r.value === mode;
+    $("gc-row-footprint").classList.toggle("hidden", mode !== "footprint");
+    $("gc-row-distance").classList.toggle("hidden", mode !== "distance");
+  }
+  function setAutoScale(auto) {
+    $("gc-autoscale").checked = auto;
+    $("gc-scalemin").disabled = auto; $("gc-scalemax").disabled = auto;
+    $("gc-scale-row").classList.toggle("off", auto);
+  }
+  function setOpacityUI(v) {
+    $("gc-opacity").value = v;
+    $("gc-opacity-val").textContent = `${Math.round(v * 100)}%`;
+  }
+  function updatePalettePreview() {
+    $("gc-palette-preview").style.background = paletteGradient($("gc-palette").value);
+  }
+  function showGridStatus(meta) {
+    if (!meta?.count_used) { $("gc-status").textContent = ""; return; }
+    const cov = meta.coverage === "footprint" ? "beam footprint" : "fixed distance";
+    $("gc-status").textContent =
+      `${meta.count_used} soundings · cell ${meta.cell_size_m} m · ${meta.method} · ${cov}`;
+  }
+
   App.on("_status_applied", (st) => {
     const c = st.config;
     if (!c) return;
     if (c.grid_opacity != null && gridOverlay && gridVisible) gridOverlay.setOpacity(c.grid_opacity);
-    if (document.activeElement?.closest?.("#grid-cfg")) return;
+    // colour scale follows the saved config (also restores a manual scale on reload)
+    const cfgAuto = c.scale_min == null || c.scale_max == null;
+    if (cfgAuto !== dScale.auto || (!cfgAuto && (c.scale_min !== dScale.min || c.scale_max !== dScale.max)))
+      setScaleMode(cfgAuto, c.scale_min, c.scale_max);
+    // don't overwrite what the user is editing in the open panel
+    if (!$("grid-cfg").classList.contains("hidden")) return;
+    setCoverage(c.coverage_mode || "footprint");
+    $("gc-beam").value = c.beam_angle_deg ?? 25;
     $("gc-cell").value = c.cell_size_m;
     $("gc-method").value = c.grid_method;
     $("gc-minconf").value = c.min_confidence;
     $("gc-maxdist").value = c.max_interp_dist_m;
-    $("gc-opacity").value = c.grid_opacity ?? 0.75;
-    if (c.palette) { paletteName = c.palette; if ($("gc-palette").value) $("gc-palette").value = c.palette; }
+    setOpacityUI(c.grid_opacity ?? 0.75);
+    if (c.palette) {
+      paletteName = c.palette;
+      if ($("gc-palette").options.length) $("gc-palette").value = c.palette;
+    }
     const auto = c.scale_min == null && c.scale_max == null;
-    $("gc-autoscale").checked = auto;
-    $("gc-scalemin").disabled = auto; $("gc-scalemax").disabled = auto;
+    setAutoScale(auto);
     if (!auto) { $("gc-scalemin").value = c.scale_min; $("gc-scalemax").value = c.scale_max; }
+    updatePalettePreview();
     updateLegendGradient();
   });
 
-  $("gc-palette").onchange = () => { paletteName = $("gc-palette").value; updateLegendGradient(); };
-  $("gc-autoscale").onchange = (e) => {
-    $("gc-scalemin").disabled = e.target.checked;
-    $("gc-scalemax").disabled = e.target.checked;
+  for (const r of document.querySelectorAll('input[name="gc-coverage"]'))
+    r.onchange = () => setCoverage(getCoverage());
+  $("gc-palette").onchange = updatePalettePreview;
+  $("gc-autoscale").onchange = (e) => setAutoScale(e.target.checked);
+  $("gc-opacity").oninput = (e) => {
+    setOpacityUI(+e.target.value);
+    if (gridOverlay) gridOverlay.setOpacity(+e.target.value);
   };
-  $("gc-opacity").oninput = (e) => { if (gridOverlay) gridOverlay.setOpacity(+e.target.value); };
+  // Enter in any field = Apply
+  $("grid-cfg").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target.matches("input")) $("gc-apply").click();
+  });
+
+  function readNum(id, { min = -Infinity, max = Infinity, label }) {
+    const v = parseFloat($(id).value);
+    if (!Number.isFinite(v) || v < min || v > max) {
+      $(id).focus();
+      throw new Error(`${label} must be a number${Number.isFinite(min) ? ` ≥ ${min}` : ""}`
+                      + `${Number.isFinite(max) ? ` and ≤ ${max}` : ""}.`);
+    }
+    return v;
+  }
 
   $("gc-apply").onclick = async () => {
     const auto = $("gc-autoscale").checked;
-    dScale.auto = auto;
-    if (!auto) {
-      dScale = { min: parseFloat($("gc-scalemin").value), max: parseFloat($("gc-scalemax").value), auto: false };
+    let patch;
+    try {
+      patch = {
+        coverage_mode: getCoverage(),
+        beam_angle_deg: readNum("gc-beam", { min: 1, max: 120, label: "Beam angle" }),
+        max_interp_dist_m: readNum("gc-maxdist", { min: 0.1, label: "Max distance" }),
+        grid_method: $("gc-method").value,
+        cell_size_m: readNum("gc-cell", { min: 0.1, label: "Cell size" }),
+        min_confidence: Math.round(readNum("gc-minconf", { min: 0, max: 100, label: "Min confidence" })),
+        palette: $("gc-palette").value,
+        grid_opacity: parseFloat($("gc-opacity").value),
+        scale_min: null, scale_max: null,
+      };
+      if (!auto) {
+        patch.scale_min = readNum("gc-scalemin", { label: "Scale min" });
+        patch.scale_max = readNum("gc-scalemax", { label: "Scale max" });
+        if (patch.scale_max <= patch.scale_min) throw new Error("Scale max must be greater than scale min.");
+      }
+    } catch (err) {
+      $("gc-status").textContent = `⚠ ${err.message}`;
+      App.log(err.message, true);
+      return;
     }
-    await App.api("/api/config", "POST", {
-      cell_size_m: parseFloat($("gc-cell").value) || 2,
-      grid_method: $("gc-method").value,
-      min_confidence: parseInt($("gc-minconf").value, 10) || 0,
-      max_interp_dist_m: parseFloat($("gc-maxdist").value) || 10,
-      palette: $("gc-palette").value,
-      grid_opacity: parseFloat($("gc-opacity").value),
-      scale_min: auto ? null : parseFloat($("gc-scalemin").value),
-      scale_max: auto ? null : parseFloat($("gc-scalemax").value),
-    });
-    paletteName = $("gc-palette").value;
+    const res = await App.api("/api/config", "POST", patch);
+    if (res?.config) App.config = res.config;   // footprint markers use it right away
+    paletteName = patch.palette;
     gridVersion = -1;
-    updateLegendGradient();
+    setScaleMode(auto, patch.scale_min, patch.scale_max);
+    updateLegend();
+    restyleSoundings();
+    $("gc-status").textContent = "Applied — recomputing grid…";
     App.log("Grid parameters applied — recomputing.");
     setTimeout(refreshGrid, 2200);
   };
+
+  /* redraw markers after coverage / beam / palette / scale changes */
+  function restyleSoundings() {
+    // live markers: rebuild from their stored data
+    const live = sndPts.splice(0).map(c => c._snd).filter(Boolean);
+    soundings.clearLayers();
+    for (const p of live) {
+      const c = soundingMarker(p); c._snd = p;
+      soundings.addLayer(c); sndPts.push(c);
+    }
+    if (loadedDatagram?.points) renderPointsChunked(loadedDatagram.points, $("gc-showrej").checked);
+  }
 
   $("gc-clear").onclick = async () => {
     if (!confirm("Clear all collected depth soundings?")) return;
@@ -268,7 +436,9 @@
     soundings.clearLayers(); rejected.clearLayers();
     sndPts.length = 0; rejPts.length = 0;
     gridVersion = -1;
-    $("legend").classList.add("hidden");
+    gridRange = null; liveMin = Infinity; liveMax = -Infinity;
+    updateAutoScale();
+    updateLegend();
     App.log("Depth grid cleared.");
   };
 
@@ -345,9 +515,9 @@
         const p = points[i];
         if (!p.valid && !showRej) continue;
         const c = p.valid
-          ? L.circleMarker([p.lat, p.lon], { radius: 3, weight: 0, fillOpacity: 0.85, fillColor: colorFor(p.depth) })
-          : L.circleMarker([p.lat, p.lon], { radius: 2, weight: 1, color: "#777", fillOpacity: 0.5 });
-        c.bindTooltip(`${p.depth.toFixed(2)} m (${p.confidence}%)${p.valid ? "" : " · rejected"}`);
+          ? soundingMarker(p)
+          : L.circleMarker([p.lat, p.lon], { radius: 2, weight: 1, color: "#777", fillOpacity: 0.5 })
+              .bindTooltip(`rejected: ${p.depth.toFixed(2)} m (${p.confidence}%)`);
         datagramLayer.addLayer(c);
       }
       if (i < points.length) requestAnimationFrame(step);
@@ -358,7 +528,11 @@
     $("data-info").textContent = `Loading ${path.split(/[\\/]/).pop()}…`;
     const res = await App.api("/api/datagrams/load", "POST", { path, max_points: 6000 });
     if (!res.ok) { App.log(`Load failed: ${res.error}`, true); $("data-info").textContent = "load failed"; return; }
-    loadedDatagram = { name: res.name, path: res.path, total: res.total, valid: res.valid };
+    loadedDatagram = { name: res.name, path: res.path, total: res.total, valid: res.valid,
+                       points: res.points };
+    const vd = res.points.filter(p => p.valid).map(p => p.depth);
+    fileRange = vd.length ? [Math.min(...vd), Math.max(...vd)] : null;
+    updateAutoScale();                    // before drawing, so colours are right
     renderPointsChunked(res.points, $("gc-showrej").checked);
     if ($("data-show").checked) datagramLayer.addTo(map);
     try { map.fitBounds(datagramLayer.getBounds(), { maxZoom: 18, padding: [30, 30] }); } catch (e) {}
@@ -383,6 +557,9 @@
   $("data-unload").onclick = () => {
     datagramLayer.clearLayers(); map.removeLayer(datagramLayer);
     loadedDatagram = null;
+    fileRange = null;
+    updateAutoScale();
+    updateLegend();
     $("data-info").textContent = "none loaded";
     App.emit("datagram_echogram", null);
     if ($("xyz-source").value === "file") { $("xyz-source").value = "live"; updateExportRows(); }

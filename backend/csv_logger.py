@@ -206,12 +206,17 @@ def load_datagram(path: Path, max_points: int = 20000) -> dict:
                     if not lat or not lon:
                         continue
                     depth = float(r.get("depth_m") or 0.0)
+                    # slant range (transducer -> seabed) for the beam footprint;
+                    # older files without distance_mm fall back to depth
+                    dist_mm = r.get("distance_mm")
+                    rng = float(dist_mm) / 1000.0 if dist_mm not in (None, "") else depth
                     conf = int(float(r.get("confidence_pct") or 0))
                     valid = str(r.get("valid")).strip() in ("1", "True", "true")
                     if valid:
                         valid_n += 1
                     pts.append({"lat": float(lat), "lon": float(lon),
-                                "depth": depth, "confidence": conf, "valid": valid})
+                                "depth": depth, "range": round(rng, 3),
+                                "confidence": conf, "valid": valid})
                 except Exception:
                     continue
     except Exception as e:

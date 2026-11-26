@@ -27,6 +27,12 @@ DEFAULTS = {
     # Depth grid
     "cell_size_m": 2.0,        # max cell size of the interpolation grid
     "grid_method": "linear",   # nearest | linear | cubic | idw
+    # Coverage: which grid cells are drawn.
+    #   footprint -> only cells inside the ensonified circle of each ping
+    #                (radius = sonar range * tan(beam_angle / 2))
+    #   distance  -> cells closer than max_interp_dist_m to any sounding
+    "coverage_mode": "footprint",
+    "beam_angle_deg": 25.0,    # Ping1D full beam width
     "max_interp_dist_m": 10.0, # cells farther than this from any sounding are masked
     "show_rejected": False,    # frontend hint: draw rejected pings on the map
     "palette": "haxby",        # depth colour palette (see depth_grid.PALETTES)
@@ -98,8 +104,18 @@ class AppConfig:
         changed = []
         with self._lock:
             for k, v in patch.items():
-                if k in DEFAULTS and self._data.get(k) != v:
-                    self._data[k] = type(DEFAULTS[k])(v) if DEFAULTS[k] is not None else v
+                if k not in DEFAULTS:
+                    continue
+                d = DEFAULTS[k]
+                if d is not None and v is not None:
+                    try:
+                        v = (int(float(v)) if type(d) is int else type(d)(v))
+                    except (TypeError, ValueError):
+                        continue            # ignore malformed values
+                elif d is not None and v is None:
+                    continue                # field cannot be null
+                if self._data.get(k) != v:
+                    self._data[k] = v
                     changed.append(k)
         if changed:
             self.save()

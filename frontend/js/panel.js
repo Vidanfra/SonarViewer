@@ -25,6 +25,7 @@
   const P = buildRows("rows-ping", [
     ["depth",      "Depth",           "big"],
     ["rawdepth",   "  Sonar distance", "muted-val"],
+    ["footprint",  "  Beam footprint Ø", "muted-val"],
     ["confidence", "Confidence"],
     ["pulse",      "Pulse length"],
     ["rate",       "Ping rate"],
@@ -66,6 +67,14 @@
 
     P.depth.textContent    = fmt(corrDepth, 2, " m");              // corrected depth from surface
     P.rawdepth.textContent = fmt(rawDepth,  2, " m");              // raw sonar distance
+
+    // Beam footprint diameter on the seabed: D = 2 · R · tan(θ/2)
+    // (R = slant range transducer→seabed, θ = full beam angle). Exact for a
+    // flat seabed normal to the beam axis.
+    const beam = +(App.config?.beam_angle_deg ?? 25);
+    const footD = 2 * rawDepth * Math.tan((beam / 2) * Math.PI / 180);
+    P.footprint.previousSibling.textContent = `  Beam footprint Ø @ ${beam}°`;
+    P.footprint.textContent = fmt(footD, 2, " m");
     P.confidence.textContent = `${p.confidence} %`;
     P.confidence.className = "pval " + (p.confidence >= (App.config?.min_confidence ?? 50) ? "ok" : "err");
     P.pulse.textContent = `${p.transmit_duration} µs`;

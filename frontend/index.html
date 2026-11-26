@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SonarViewer — Ping1D</title>
 <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css">
-<link rel="stylesheet" href="/static/css/app.css?v=20261126a">
+<link rel="stylesheet" href="/static/css/app.css?v=20261126h">
 </head>
 <body>
 
@@ -112,31 +112,62 @@
 
         <div id="grid-cfg" class="mapcfg hidden">
           <h4>Depth grid display</h4>
-          <label>Max cell size (m)
-            <input type="number" id="gc-cell" min="0.1" step="0.5" value="2.0"></label>
-          <label>Interpolation
-            <select id="gc-method">
-              <option value="linear">Linear (Delaunay)</option>
-              <option value="cubic">Cubic (Clough-Tocher)</option>
-              <option value="idw">IDW (inverse distance)</option>
-              <option value="nearest">Nearest</option>
-            </select></label>
-          <label>Min confidence (%)
-            <input type="number" id="gc-minconf" min="0" max="100" step="5" value="50"></label>
-          <label>Max interp. distance (m)
-            <input type="number" id="gc-maxdist" min="1" step="1" value="10"></label>
-          <label>Palette
-            <select id="gc-palette"></select></label>
-          <label>Opacity
-            <input type="range" id="gc-opacity" min="0.2" max="1" step="0.05" value="0.75"></label>
-          <label><span>Depth scale</span>
-            <label class="chk"><input type="checkbox" id="gc-autoscale" checked> Auto</label></label>
-          <label>Scale min (m)
-            <input type="number" id="gc-scalemin" step="0.5" value="0" disabled></label>
-          <label>Scale max (m)
-            <input type="number" id="gc-scalemax" step="0.5" value="20" disabled></label>
+
+          <div class="datasec">
+            <div class="datasec-h">Coverage <span class="hint">— which area is painted</span></div>
+            <div class="seg" role="radiogroup">
+              <label title="Paint only the seabed actually ensonified by each ping">
+                <input type="radio" name="gc-coverage" value="footprint" checked><span>Sonar footprint</span></label>
+              <label title="Paint every cell closer than a fixed distance to a sounding">
+                <input type="radio" name="gc-coverage" value="distance"><span>Fixed distance</span></label>
+            </div>
+            <div id="gc-row-footprint">
+              <label title="Full cone angle of the transducer beam. Ping1D: 25°">Beam angle (°)
+                <input type="number" id="gc-beam" min="1" max="120" step="0.5" value="25"></label>
+            </div>
+            <div id="gc-row-distance" class="hidden">
+              <label title="Cells farther than this from any sounding are left blank">Max distance (m)
+                <input type="number" id="gc-maxdist" min="0.5" step="0.5" value="10"></label>
+            </div>
+          </div>
+
+          <div class="datasec">
+            <div class="datasec-h">Surface</div>
+            <label title="How depths are estimated between soundings">Interpolation
+              <select id="gc-method">
+                <option value="linear">Linear (Delaunay)</option>
+                <option value="cubic">Cubic (smooth)</option>
+                <option value="idw">Inverse distance (IDW)</option>
+                <option value="nearest">Nearest sounding</option>
+              </select></label>
+            <label title="Upper limit of the grid resolution. In footprint mode it is reduced automatically so the circles keep their shape">Max cell size (m)
+              <input type="number" id="gc-cell" min="0.1" step="0.5" value="2.0"></label>
+            <label title="Pings below this sonar confidence are not used">Min confidence (%)
+              <input type="number" id="gc-minconf" min="0" max="100" step="5" value="50"></label>
+          </div>
+
+          <div class="datasec">
+            <div class="datasec-h">Colours</div>
+            <label>Palette
+              <select id="gc-palette"></select></label>
+            <div id="gc-palette-preview" class="pal-preview"></div>
+            <label title="Applied immediately">Opacity
+              <span class="range-wrap"><input type="range" id="gc-opacity" min="0.2" max="1" step="0.05" value="0.75">
+                <span id="gc-opacity-val" class="range-val">75%</span></span></label>
+            <label class="chk" title="Stretch the colours between the shallowest and deepest value">
+              <input type="checkbox" id="gc-autoscale" checked> Automatic depth range</label>
+            <div class="minmax" id="gc-scale-row">
+              <input type="number" id="gc-scalemin" step="0.5" value="0" disabled title="Shallow end (m)">
+              <span>to</span>
+              <input type="number" id="gc-scalemax" step="0.5" value="20" disabled title="Deep end (m)">
+              <span>m</span>
+            </div>
+          </div>
+
+          <div class="hint" id="gc-status"></div>
           <div class="row">
             <button id="gc-apply" class="primary">Apply</button>
+            <span class="spacer"></span>
             <button id="gc-clear" class="danger">Clear grid</button>
           </div>
         </div>
@@ -480,10 +511,10 @@ Y- ──●── Y+           lever Z (body)    │ (rotated to NED → dD)
 </div>
 
 <script src="/static/vendor/leaflet/leaflet.js"></script>
-<script src="/static/js/app.js?v=20261126a"></script>
-<script src="/static/js/panel.js?v=20261126a"></script>
-<script src="/static/js/waterfall.js?v=20261126a"></script>
-<script src="/static/js/settings.js?v=20261126a"></script>
-<script src="/static/js/map.js?v=20261126a"></script>
+<script src="/static/js/app.js?v=20261126h"></script>
+<script src="/static/js/panel.js?v=20261126h"></script>
+<script src="/static/js/waterfall.js?v=20261126h"></script>
+<script src="/static/js/settings.js?v=20261126h"></script>
+<script src="/static/js/map.js?v=20261126h"></script>
 </body>
 </html>
