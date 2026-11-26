@@ -18,9 +18,12 @@ LAYERS = {
                 "World_Imagery/MapServer/tile/{z}/{y}/{x}"),
         "max_zoom": 19,
     },
-    "dark": {
-        "url": "https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png",
-        "max_zoom": 19,
+    # Esri World Dark Gray Canvas: no API key (CARTO now returns
+    # "API key required" tiles). Native detail ends at z16; Leaflet upscales.
+    "darkgray": {
+        "url": ("https://server.arcgisonline.com/ArcGIS/rest/services/"
+                "Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"),
+        "max_zoom": 16,
     },
     "seamark": {
         "url": "https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png",

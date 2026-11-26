@@ -12,7 +12,7 @@
     L.tileLayer(`/tiles/${layer}/{z}/{x}/{y}.png`, { maxZoom: 19, ...opts });
 
   const base = {
-    "Dark": mk("dark"),
+    "Dark": mk("darkgray", { maxNativeZoom: 16 }),   // Esri Dark Gray: tiles up to z16
     "Satellite": mk("sat"),
     "Streets": mk("osm"),
   };
