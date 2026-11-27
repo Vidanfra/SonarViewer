@@ -142,13 +142,18 @@ def _handle_matches(results):
                 float(navi.get("heading") or 0.0),
                 x_b, y_b, z_b,
             )
-            # Sonar ellipsoidal altitude: CRP altitude minus NED-Down offset
-            # (altitude is up-positive; dD is down-positive)
+            # Sonar heights = CRP height minus the NED-Down lever-arm offset
+            # (heights are up-positive; dD is down-positive).
+            #   sonar_altitude           -> above MSL      (from state_altitude)
+            #   sonar_ellipsoidal_height -> above ellipsoid (from state_ellipsoidal_height)
             alt_crp = navi.get("altitude")
             sonar_altitude = (float(alt_crp) - dD) if alt_crp is not None else None
+            ellh_crp = navi.get("ellipsoidal_height")
+            sonar_ellh = (float(ellh_crp) - dD) if ellh_crp is not None else None
         else:
             sonar_lat, sonar_lon, dD = None, None, z_b
             sonar_altitude = None
+            sonar_ellh = None
 
         # Depth from surface = sonar distance + static waterline→sonar offset.
         # The lever-arm Z (dD) is NOT used for depth; it is used only for sonar altitude.
@@ -158,6 +163,7 @@ def _handle_matches(results):
         lever = {
             "sonar_lat": sonar_lat, "sonar_lon": sonar_lon,
             "sonar_altitude": sonar_altitude,
+            "sonar_ellipsoidal_height": sonar_ellh,
             "waterline_sonar_z": wl_z,
             "lever_x_m": x_b, "lever_y_m": y_b, "lever_z_m": z_b,
         }

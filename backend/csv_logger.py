@@ -5,39 +5,72 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+# Raw GNSS fields broadcast by ControlUSV (same names as in the nav JSON).
+# Epoch-time fields are written as ISO-8601 UTC, the rest verbatim.
+GNSS_COLUMNS = [
+    "gnss_utc_epoch", "gnss_timestamp",
+    "gnss_lat", "gnss_lon", "gnss_alt", "gnss_ellipsoidal_height", "gnss_geoid_sep",
+    "gnss_heading", "gnss_heading_status", "gnss_sog_knots", "gnss_cog",
+    "gnss_fix_type", "gnss_h_accuracy", "gnss_v_accuracy",
+]
+_GNSS_TIME = {"gnss_utc_epoch", "gnss_timestamp"}
+
 COLUMNS = [
     "utc_ping", "utc_nav", "ping_number",
     "distance_mm", "depth_m", "confidence_pct", "transmit_duration_us",
     "scan_start_mm", "scan_length_mm", "gain_setting",
     "sound_speed_mms", "ping_interval_ms",
-    # CRP (GPS antenna) position and attitude
+    # CRP navigation state (EKF), interpolated to the ping time
+    "utc_state",
     "crp_lat", "crp_lon",
-    "heading_deg", "course_deg", "speed", "altitude_crp",
+    "heading_deg", "course_deg", "speed",
+    "altitude_crp",                 # above MSL
+    "ellipsoidal_height_crp",       # above ellipsoid (ETRS89/GRS80, RTK frame)
     "roll_deg", "pitch_deg", "nav_source",
+    # Navigation quality / status (nearest nav fix)
+    "heading_status", "fix_type", "ins_active", "position_source",
+    "h_accuracy_m", "v_accuracy_m",
     # Lever-arm corrected sonar position (reprocessable from crp + lever + attitude)
     "sonar_lat", "sonar_lon",
-    # Sonar ellipsoidal altitude (altitude_crp minus NED-Down lever-arm component)
-    "sonar_altitude",
+    # Sonar heights = CRP height minus the NED-Down lever-arm component
+    "sonar_altitude",               # above MSL
+    "sonar_ellipsoidal_height",     # above ellipsoid
     # Static waterline→sonar offset used for depth (for reprocessing)
     "waterline_sonar_z",
     # Lever arm offsets at recording time (body-frame: X fwd+, Y stbd+, Z down+)
     "lever_x_m", "lever_y_m", "lever_z_m",
     "match_gap_s", "valid", "reject_reason",
+    # Raw GNSS receiver values (antenna, not CRP) from the nearest nav fix
+    *GNSS_COLUMNS,
     "profile_data",
 ]
 
 # Category of each column so recording can optionally drop navigation and/or
 # the water-column profile. "base" columns are always written.
 COLUMN_CATEGORY = {
-    "utc_nav": "nav",
+    "utc_nav": "nav", "utc_state": "nav",
     "crp_lat": "nav", "crp_lon": "nav",
-    "heading_deg": "nav", "course_deg": "nav", "speed": "nav", "altitude_crp": "nav",
+    "heading_deg": "nav", "course_deg": "nav", "speed": "nav",
+    "altitude_crp": "nav", "ellipsoidal_height_crp": "nav",
     "roll_deg": "nav", "pitch_deg": "nav", "nav_source": "nav",
+    "heading_status": "nav", "fix_type": "nav", "ins_active": "nav",
+    "position_source": "nav", "h_accuracy_m": "nav", "v_accuracy_m": "nav",
     "sonar_lat": "nav", "sonar_lon": "nav",
-    "sonar_altitude": "nav", "waterline_sonar_z": "nav",
+    "sonar_altitude": "nav", "sonar_ellipsoidal_height": "nav",
+    "waterline_sonar_z": "nav",
     "lever_x_m": "nav", "lever_y_m": "nav", "lever_z_m": "nav",
+    **{c: "nav" for c in GNSS_COLUMNS},
     "profile_data": "profile",
 }
+
+
+def _fmt_any(v):
+    """Raw value from the nav JSON: floats trimmed, bools as 0/1, None blank."""
+    if isinstance(v, bool):
+        return int(v)
+    if isinstance(v, float):
+        return _fmt(v, 9)
+    return "" if v is None else v
 
 
 def _iso(t: float | None) -> str:
@@ -45,6 +78,13 @@ def _iso(t: float | None) -> str:
         return ""
     return (datetime.fromtimestamp(t, timezone.utc)
             .isoformat(timespec="milliseconds").replace("+00:00", "Z"))
+
+
+def _num(v) -> float | None:
+    try:
+        return float(v) if v is not None and v != "" else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _fmt(v, nd=6):
@@ -147,12 +187,21 @@ class CsvLogger:
                 "ping_interval_ms": ping.get("ping_interval_ms"),
                 "crp_lat": _fmt(n.get("lat"), 8), "crp_lon": _fmt(n.get("lon"), 8),
                 "heading_deg": _fmt(n.get("heading"), 2), "course_deg": _fmt(n.get("course"), 2),
+                "utc_state": _iso(_num(n.get("state_timestamp"))),
                 "speed": _fmt(n.get("speed"), 3), "altitude_crp": _fmt(n.get("altitude"), 3),
+                "ellipsoidal_height_crp": _fmt(n.get("ellipsoidal_height"), 3),
                 "roll_deg": _fmt(n.get("roll"), 2), "pitch_deg": _fmt(n.get("pitch"), 2),
                 "nav_source": n.get("source") or "",
+                "heading_status": _fmt_any(n.get("heading_status")),
+                "fix_type": _fmt_any(n.get("fix_type")),
+                "ins_active": _fmt_any(n.get("ins_active")),
+                "position_source": _fmt_any(n.get("position_source")),
+                "h_accuracy_m": _fmt(n.get("h_accuracy"), 3),
+                "v_accuracy_m": _fmt(n.get("v_accuracy"), 3),
                 "sonar_lat": _fmt(lv.get("sonar_lat"), 8),
                 "sonar_lon": _fmt(lv.get("sonar_lon"), 8),
                 "sonar_altitude": _fmt(lv.get("sonar_altitude"), 3),
+                "sonar_ellipsoidal_height": _fmt(lv.get("sonar_ellipsoidal_height"), 3),
                 "waterline_sonar_z": _fmt(lv.get("waterline_sonar_z"), 4),
                 "lever_x_m": _fmt(lv.get("lever_x_m"), 4),
                 "lever_y_m": _fmt(lv.get("lever_y_m"), 4),
@@ -161,6 +210,10 @@ class CsvLogger:
                 "reject_reason": reason or "",
                 "profile_data": _fmt_profile(ping.get("profile")),
             }
+            g = n.get("gnss") or {}
+            for c in GNSS_COLUMNS:
+                values[c] = (_iso(_num(g.get(c))) if c in _GNSS_TIME
+                             else _fmt_any(g.get(c)))
             row = [values.get(c, "") for c in self._columns]
             try:
                 self._writer.writerow(row)

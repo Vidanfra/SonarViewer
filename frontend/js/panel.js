@@ -43,7 +43,8 @@
     ["heading", "Heading"],
     ["course", "Course"],
     ["speed", "Speed"],
-    ["altitude", "Altitude"],
+    ["altitude", "Altitude (MSL)"],
+    ["ellh", "Ellipsoidal height"],
     ["rollpitch", "Roll / Pitch"],
     ["source", "Source"],
     ["age", "Fix age"],
@@ -106,7 +107,8 @@
     N.heading.textContent = fmt(n.heading, 1, "°");
     N.course.textContent = fmt(n.course, 1, "°");
     N.speed.textContent = fmt(n.speed, 2, " m/s");
-    N.altitude.textContent = fmt(n.altitude, 1, " m");
+    N.altitude.textContent = fmt(n.altitude, 2, " m");
+    N.ellh.textContent = fmt(n.ellipsoidal_height, 2, " m");   // CRP, ETRS89/GRS80
     N.rollpitch.textContent = `${fmt(n.roll, 1, "°")} / ${fmt(n.pitch, 1, "°")}`;
     N.source.textContent = n.source ?? "—";
     N.offset.textContent = fmt(n.clock_offset, 3, " s");

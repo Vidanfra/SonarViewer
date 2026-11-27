@@ -25,8 +25,12 @@ def _lerp_angle(a, b, f):
 
 
 class TimeMatcher:
-    LINEAR = ("speed", "altitude", "roll", "pitch")
+    LINEAR = ("speed", "altitude", "ellipsoidal_height", "roll", "pitch")
     ANGULAR = ("heading", "course", "yaw")
+    # discrete / status values and raw receiver data: taken from the nearest fix
+    NEAREST = ("source", "heading_status", "fix_type", "ins_active",
+               "position_source", "h_accuracy", "v_accuracy",
+               "state_timestamp", "gnss")
 
     def __init__(self, get_offset, max_gap_s=2.0, wait_timeout_s=3.0):
         self.get_offset = get_offset
@@ -76,9 +80,10 @@ class TimeMatcher:
             "t": t,
             "lat": _lerp(a["lat"], b["lat"], f),
             "lon": _lerp(a["lon"], b["lon"], f),
-            "source": (b if f > 0.5 else a).get("source"),
-            "heading_status": (b if f > 0.5 else a).get("heading_status"),
         }
+        near = b if f > 0.5 else a
+        for k in self.NEAREST:
+            nav[k] = near.get(k)
         for k in self.LINEAR:
             nav[k] = _lerp(a.get(k), b.get(k), f)
         for k in self.ANGULAR:

@@ -8,6 +8,11 @@ Payload (newline JSON, one object per datagram), e.g.:
   CRP-referenced variants are also accepted: state_gnss_lat_crp,
   state_gnss_lon_crp, state_gnss_altitude_crp, state_roll_crp,
   state_pitch_crp, state_yaw_crp.
+  Optional: state_timestamp, state_ellipsoidal_height, state_fix_type,
+  state_ins_active, state_position_source, state_h_accuracy, state_v_accuracy
+  and any raw receiver fields prefixed gnss_ (kept as fix["gnss"]).
+  state_altitude is above MSL; state_ellipsoidal_height is the CRP height
+  above the ellipsoid (ETRS89/GRS80 with RTK corrections).
 
 The boat's ControlUSV JsonBroadcaster can broadcast over UDP or act as a TCP
 server. This module can therefore BIND a UDP port, CONNECT to a TCP server, or
@@ -29,6 +34,14 @@ def parse_iso_utc(ts: str) -> float | None:
     try:
         return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
     except Exception:
+        return None
+
+
+def _as_float(v) -> float | None:
+    try:
+        f = float(v)
+        return f if math.isfinite(f) and f > 0 else None
+    except (TypeError, ValueError):
         return None
 
 
@@ -95,19 +108,40 @@ class NavState:
             self._track_last = None
 
     def process(self, obj: dict, t_pc: float):
-        t_nav = parse_iso_utc(obj.get("timestamp_utc") or "")
+        # Two boat-clock times (same unix host clock in ControlUSV):
+        #   timestamp_utc   -> when the message was SENT. Sent ~= received, so it
+        #                      is what estimates the PC<->boat clock offset.
+        #   state_timestamp -> epoch of the navigation SOLUTION (a few tens of ms
+        #                      earlier). It is the fix time used for matching
+        #                      pings, so position/attitude are not shifted by that
+        #                      latency. Using it for the offset would cancel this.
+        t_send = parse_iso_utc(obj.get("timestamp_utc") or "")
         with self._lock:
             self.last_rx = t_pc
             self._rate_window.append(t_pc)
-            if t_nav is not None:
-                self._offsets.append(t_nav - t_pc)
+            if t_send is not None:
+                self._offsets.append(t_send - t_pc)
+
+        t_state = _as_float(obj.get("state_timestamp"))
+        if t_state is not None and t_send is not None and abs(t_send - t_state) > 10.0:
+            t_state = None          # implausible (stale / other clock): ignore
+        if t_state is not None:
+            t_fix = t_state
+        elif t_send is not None:
+            t_fix = t_send
+        else:
+            t_fix = t_pc + self.clock_offset
 
         fix = {
-            "t": t_nav if t_nav is not None else t_pc + self.clock_offset,
+            "t": t_fix,
+            "t_source": ("state_timestamp" if t_fix is t_state else
+                         "timestamp_utc" if t_fix is t_send else "pc_clock"),
             "t_pc": t_pc,
+            "state_timestamp": obj.get("state_timestamp"),   # EKF epoch (unix s)
             "lat": _pick(obj, "state_lat", "state_gnss_lat_crp"),
             "lon": _pick(obj, "state_lon", "state_gnss_lon_crp"),
-            "altitude": _pick(obj, "state_altitude", "state_gnss_altitude_crp"),
+            "altitude": _pick(obj, "state_altitude", "state_gnss_altitude_crp"),  # MSL
+            "ellipsoidal_height": obj.get("state_ellipsoidal_height"),            # CRP
             "speed": obj.get("state_speed"),
             "course": obj.get("state_course"),
             "heading": obj.get("state_heading"),
@@ -115,7 +149,14 @@ class NavState:
             "pitch": _pick(obj, "state_pitch", "state_pitch_crp"),
             "yaw": _pick(obj, "state_yaw", "state_yaw_crp"),
             "heading_status": obj.get("state_heading_status"),
+            "fix_type": obj.get("state_fix_type"),
+            "ins_active": obj.get("state_ins_active"),
+            "position_source": obj.get("state_position_source"),
+            "h_accuracy": obj.get("state_h_accuracy"),
+            "v_accuracy": obj.get("state_v_accuracy"),
             "source": obj.get("state_source"),
+            # raw GNSS receiver block (antenna, not CRP), kept verbatim
+            "gnss": {k: v for k, v in obj.items() if k.startswith("gnss_")},
         }
         self.last_fix = fix
 
