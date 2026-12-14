@@ -1,0 +1,80 @@
+<html><body style="font-family:Calibri,Arial,sans-serif;font-size:11pt;color:#191919;line-height:1.4">
+<p>Hello Blue Robotics team,</p>
+
+<p>We use a Ping2 (stock firmware, version [FILL IN]) as the single-beam echosounder on a small USV for reservoir
+bathymetry, with RTK positioning. We talk to the Ping2 through our own acquisition software, which logs every ping:
+distance, confidence, transmit duration, scan start and length, gain setting and the 200-sample profile.</p>
+
+<p>In a survey on 28 November 2026 (Cortes de Pall&aacute;s reservoir, Spain; 2&ndash;74&nbsp;m depth, ~16,500 pings,
+auto mode, 10&nbsp;Hz) we found two behaviours of the reported distance that we would like to understand.
+We would be grateful for any detail you can share on how the firmware detects the bottom.</p>
+
+<h3 style="margin-bottom:4px">1. Offset on a flat bottom</h3>
+<p>On a flat bottom, the reported distance sits 0.5&ndash;0.9&nbsp;m beyond the start of the bottom echo in
+<code>profile_data</code> (median 0.76&nbsp;m over the survey; 0.47&nbsp;m in one file, 0.84&ndash;0.93&nbsp;m in the
+other three). In auto mode the bottom echo is clipped at 255 in nearly every ping, often over several metres, so there
+is no single strongest sample (Fig.&nbsp;1). In that ping the transmit duration is 817&nbsp;&micro;s, which is about
+0.6&nbsp;m in range, close to the offset we see.</p>
+<p><img src="fig1_single_ping_flat_bottom.png" alt="fig1_single_ping_flat_bottom.png" style="max-width:100%;width:900px;border:1px solid #ddd"></p>
+
+<h3 style="margin-bottom:4px">2. Shift that depends on whether the depth is increasing or decreasing</h3>
+<p>Over slopes, the gap between the reported distance and the echo leading edge depends on the direction of the depth
+change. In the same file it is 0.96&nbsp;m when the bottom rises under the boat, 0.51&nbsp;m when it falls, and
+0.47&nbsp;m on flat bottom (Fig.&nbsp;2).</p>
+<p><img src="fig2_echogram_distance_vs_edge.png" alt="fig2_echogram_distance_vs_edge.png" style="max-width:100%;width:900px;border:1px solid #ddd"></p>
+<p>As a result, two passes in opposite directions over the same slope disagree by up to ~1&nbsp;m (Fig.&nbsp;3), while
+passes in the same direction agree within ~0.15&nbsp;m.</p>
+<p><img src="fig3_opposite_passes.png" alt="fig3_opposite_passes.png" style="max-width:100%;width:900px;border:1px solid #ddd"></p>
+<p>We have ruled out navigation timing. Positions match our GNSS log at ping time within 0.07&nbsp;m, and if we use the
+echo leading edge instead of the reported distance, opposite passes agree with no time correction (Fig.&nbsp;4).
+Moving each sounding to the position about 1.5&nbsp;s earlier compensates the effect, which suggests that the distance
+is filtered or tracked over previous pings. The equivalent along-track shift grows with boat speed (from 0.5 to
+0.9&nbsp;m between 0.4 and 1.0&nbsp;m/s at 15&ndash;20&nbsp;m depth) but also with depth, so it may not be a pure delay.</p>
+<p><img src="fig4_time_shift_scan.png" alt="fig4_time_shift_scan.png" style="max-width:100%;width:900px;border:1px solid #ddd"></p>
+
+<h3 style="margin-bottom:4px">Questions on bottom detection</h3>
+<ol>
+<li>How does the firmware compute <code>distance</code> from the received signal? Is it the strongest sample, a
+threshold crossing, the centre of the echo, or something else?</li>
+<li>Is the distance referred to the start of the transmit pulse, its centre or its end? Is the transmit duration
+taken into account?</li>
+<li>Is there any filtering, smoothing or tracking across consecutive pings (for example a moving average or a
+bottom-tracking gate)? If so, over how many pings or how much time, and does it use only previous pings?</li>
+<li>Can that filtering be disabled or configured, and does it also run in manual mode?</li>
+</ol>
+
+<h3 style="margin-bottom:4px">Acquisition changes we plan to make</h3>
+<p>Because the acquisition software is our own, we can change the sonar parameters on the fly, ping by ping, based
+on the previous detections. We already send <code>set_mode_auto</code>, <code>set_gain_setting</code>,
+<code>set_range</code> and <code>set_ping_interval</code>. We plan to:</p>
+<ul>
+<li><b>Gain:</b> run in manual mode with a lower receiver gain, adjusted dynamically so that the bottom echo is not
+clipped and the profile keeps its shape.</li>
+<li><b>Window:</b> set <code>scan_start</code> and <code>scan_length</code> dynamically to a narrow gate around the
+bottom (for example &plusmn;3&nbsp;m), instead of 0&nbsp;m to 1.5&nbsp;&times;&nbsp;depth. This would take the
+resolution from ~0.11&ndash;0.15&nbsp;m per sample to ~0.03&nbsp;m per sample.</li>
+<li><b>Ping rate:</b> lower it from 10&nbsp;Hz to about 4&ndash;5&nbsp;Hz, to reduce noise and avoid echoes from the
+previous ping (for example the bottom multiple beyond ~40&nbsp;m).</li>
+</ul>
+
+<h3 style="margin-bottom:4px">Questions on these changes</h3>
+<ol start="5">
+<li>Does the firmware support these changes in manual mode, and are there limits (minimum scan length, maximum scan
+start, allowed gain values, minimum ping interval)?</li>
+<li>Do new settings take effect on the next ping? Is there any drawback to changing gain and range on every
+ping?</li>
+<li>In manual mode, is the distance still computed only inside the window we set, and is any tracking still
+applied?</li>
+<li>Is the profile always 200 samples, whatever the scan length, or can we get more samples over a short
+window?</li>
+<li>Can the transmit duration be set manually, or does the firmware always choose it from the range?</li>
+</ol>
+
+<p>We can share the raw logs (CSV with every ping field and the profiles) if that helps.</p>
+
+<p>Thank you very much for your help.</p>
+
+<p>Best regards,<br>
+Vicente Danvila<br>
+[ROLE, COMPANY]</p>
+</body></html>
