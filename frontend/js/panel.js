@@ -22,11 +22,16 @@
     return out;
   }
 
+  /* Ping block. Rows 1-3 belong to the ACTIVE control mode (depth source),
+     rows 4-5 to the other one, tagged DYN (own detection, dynamic mode) or
+     DEF (Ping2's own distance, default mode). Link is always last. */
   const P = buildRows("rows-ping", [
-    ["depth",      "Depth",           "big"],
-    ["rawdepth",   "  Sonar distance", "muted-val"],
-    ["footprint",  "  Beam footprint Ø", "muted-val"],
+    ["depth",      "Depth",            "big"],
     ["confidence", "Confidence"],
+    ["distance",   "Sonar distance"],
+    ["odepth",     "Depth",            "muted-val"],
+    ["odist",      "Sonar distance",   "muted-val"],
+    ["footprint",  "Beam footprint Ø", "muted-val"],
     ["pulse",      "Pulse length"],
     ["rate",       "Ping rate"],
     ["number",     "Ping #"],
@@ -35,7 +40,24 @@
     ["sos",        "Speed of sound"],
     ["voltage",    "5V rail"],
     ["temp",       "CPU / PCB temp"],
+    ["link",       "Link"],
   ]);
+  const TAGS = {
+    dynamic: '<span class="src-tag dyn" title="Own bottom detection (dynamic mode)">DYN</span>',
+    default: '<span class="src-tag def" title="Ping2 firmware distance (default mode)">DEF</span>',
+  };
+  let tagMode = null;
+  function setTags(mode) {                 /* only when the mode changes */
+    if (mode === tagMode) return;
+    tagMode = mode;
+    const other = mode === "dynamic" ? "default" : "dynamic";
+    const lbl = (key, text, m) => { P[key].previousSibling.innerHTML = `${text} ${TAGS[m]}`; };
+    lbl("depth", "Depth", mode);
+    lbl("confidence", "Confidence", mode);
+    lbl("distance", "Sonar distance", mode);
+    lbl("odepth", "Depth · conf.", other);
+    lbl("odist", "Sonar distance", other);
+  }
 
   const N = buildRows("rows-nav", [
     ["lat", "Latitude", "big"],
@@ -63,29 +85,49 @@
     times.push(now);
     while (times.length && now - times[0] > 3000) times.shift();
 
-    const rawDepth  = p.distance / 1000;                           // sonar distance (no correction)
-    const corrDepth = rawDepth + (App.config?.waterline_sonar_z_m || 0);  // depth from surface
+    // active mode = depth source; the other mode is shown for comparison
+    const useOwn = p.ctrl_mode === "dynamic";
+    setTags(useOwn ? "dynamic" : "default");
+    const wl = App.config?.waterline_sonar_z_m || 0;
+    const minConf = App.config?.min_confidence ?? 50;
+    const own = { range: p.bottom_mm != null ? p.bottom_mm / 1000 : null, conf: p.bottom_conf ?? 0 };
+    const sen = { range: p.distance / 1000, conf: p.confidence };
+    const act = useOwn ? own : sen, oth = useOwn ? sen : own;
+    const depthOf = (r) => (r != null ? r + wl : null);      // depth from surface
 
-    P.depth.textContent    = fmt(corrDepth, 2, " m");              // corrected depth from surface
-    P.rawdepth.textContent = fmt(rawDepth,  2, " m");              // raw sonar distance
+    const corrDepth = depthOf(act.range);
+    P.depth.textContent = fmt(corrDepth, 2, " m");
+    P.confidence.textContent = act.range != null ? `${act.conf} %` : "—";
+    P.confidence.className = "pval " + (act.range != null && act.conf >= minConf ? "ok" : "err");
+    P.distance.textContent = fmt(act.range, 2, " m");
+    P.odepth.innerHTML = oth.range != null
+      ? `${fmt(depthOf(oth.range), 2, " m")} · <span class="${oth.conf >= minConf ? "conf-ok" : "conf-bad"}">${oth.conf} %</span>`
+      : "—";
+    P.odist.textContent = fmt(oth.range, 2, " m");
 
     // Beam footprint diameter on the seabed: D = 2 · R · tan(θ/2)
     // (R = slant range transducer→seabed, θ = full beam angle). Exact for a
     // flat seabed normal to the beam axis.
     const beam = +(App.config?.beam_angle_deg ?? 25);
-    const footD = 2 * rawDepth * Math.tan((beam / 2) * Math.PI / 180);
-    P.footprint.previousSibling.textContent = `  Beam footprint Ø @ ${beam}°`;
+    const footD = act.range != null ? 2 * act.range * Math.tan((beam / 2) * Math.PI / 180) : null;
+    P.footprint.previousSibling.textContent = `Beam footprint Ø @ ${beam}°`;
     P.footprint.textContent = fmt(footD, 2, " m");
-    P.confidence.textContent = `${p.confidence} %`;
-    P.confidence.className = "pval " + (p.confidence >= (App.config?.min_confidence ?? 50) ? "ok" : "err");
     P.pulse.textContent = `${p.transmit_duration} µs`;
     P.rate.textContent = fmt(times.length / 3, 1, " Hz");
     P.number.textContent = p.ping_number;
     P.scan.textContent = `${(p.scan_start / 1000).toFixed(1)}–${((p.scan_start + p.scan_length) / 1000).toFixed(1)} m`;
     P.gain.textContent = `${p.gain_setting} (${GAINS[p.gain_setting] ?? "?"}×)`;
 
-    document.getElementById("depth-readout").textContent =
-      `${corrDepth.toFixed(2)} m  (${p.confidence}%)`; // echogram header: depth from surface
+    if (!App.echoPlayback) document.getElementById("depth-readout").textContent = corrDepth != null
+      ? `${corrDepth.toFixed(2)} m  (${act.conf}%)` : "no bottom"; // echogram header: depth from surface
+  });
+
+  App.on("control_status", (c) => {
+    const l = c.link || {};
+    P.link.textContent = `${l.dropped ?? 0} dropped · ${l.checksum_errors ?? 0} CRC · ${l.buffered ?? 0} late`;
+    P.link.title = `stalls ${l.stalls ?? 0} (max ${l.max_gap_ms ?? 0} ms) · stream restarts ` +
+      `${l.stream_restarts ?? 0} · reconnects ${l.reconnects ?? 0} · ${l.proc_ms ?? "—"} ms/ping`;
+    P.link.className = "pval " + ((l.dropped || l.checksum_errors || l.buffered) ? "warn" : "ok");
   });
 
   App.on("device_status", (m) => {

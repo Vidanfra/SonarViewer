@@ -123,8 +123,21 @@ matcher = TimeMatcher(lambda: nav.clock_offset,
 # ────────────────────────────────────────────────────────────────────────
 def _handle_matches(results):
     for ping, navi, gap, reason in results:
-        conf = ping.get("confidence", 0)
+        # Depth source follows the control mode: the sensor's distance in
+        # Default mode, our leading-edge detection in dynamic mode (the
+        # sensor's own distance is not reliable inside our narrow window).
+        # Both are always logged.
+        own = ping.get("ctrl_mode") == "dynamic"
+        if own:
+            bmm = ping.get("bottom_mm")
+            range_m = bmm / 1000.0 if bmm is not None else None
+            conf = int(ping.get("bottom_conf") or 0)
+        else:
+            range_m = ping["distance"] / 1000.0      # transducer -> seabed (slant range)
+            conf = ping.get("confidence", 0)
         conf_ok = conf >= cfg.min_confidence
+        if reason is None and range_m is None:
+            reason = "no_bottom"
         valid = reason is None and navi is not None and conf_ok
         rreason = reason if reason else (None if conf_ok else "low_confidence")
 
@@ -155,10 +168,9 @@ def _handle_matches(results):
             sonar_altitude = None
             sonar_ellh = None
 
-        # Depth from surface = sonar distance + static waterline→sonar offset.
+        # Depth from surface = sonar range + static waterline→sonar offset.
         # The lever-arm Z (dD) is NOT used for depth; it is used only for sonar altitude.
-        range_m = ping["distance"] / 1000.0      # transducer -> seabed (slant range)
-        depth = range_m + wl_z
+        depth = range_m + wl_z if range_m is not None else None
 
         lever = {
             "sonar_lat": sonar_lat, "sonar_lon": sonar_lon,
@@ -172,14 +184,16 @@ def _handle_matches(results):
             # use lever-arm corrected horizontal position for the depth grid
             grid.add_point(sonar_lat, sonar_lon, depth, conf, range_m)
 
-        csvlog.write(ping, navi, depth, gap, valid, rreason, lever=lever)
+        csvlog.write(ping, navi, depth, gap, valid, rreason, lever=lever,
+                     depth_source="own" if own else "sensor")
 
         hub.emit({
             "type": "match",
             "t": ping["t"],
             "ping_number": ping.get("ping_number"),
-            "depth": round(depth, 3),
-            "range": round(range_m, 3),
+            "depth": round(depth, 3) if depth is not None else None,
+            "range": round(range_m, 3) if range_m is not None else None,
+            "depth_source": "own" if own else "sensor",
             "confidence": conf,
             "valid": valid,
             "reason": rreason,
@@ -214,7 +228,8 @@ def _on_nav_fix(fix: dict):
         pass
 
 
-ping_service = PingService(_on_ping_emit)
+ping_service = PingService(_on_ping_emit, cfg.to_dict)
+ping_service.set_control_mode(cfg.to_dict().get("sonar_control_mode", "default"))
 
 # saved-settings apply-on-connect bookkeeping
 _conn_state = {"applied": False}
@@ -247,9 +262,25 @@ def _apply_saved_settings():
     if not c.get("apply_saved_on_connect", True):
         return
     time.sleep(0.5)   # let the device settle after initialize()
+    if c.get("sonar_control_mode") == "dynamic":
+        # window, gain, interval and mode_auto belong to the dynamic controller
+        if c.get("sonar_speed_of_sound") is not None:
+            ping_service.command("set", key="speed_of_sound",
+                                 value=int(c["sonar_speed_of_sound"]))
+        ping_service.command("set", key="ping_enable", value=1)
+        hub.emit(_status())
+        return
+    _apply_default_settings(c)
+    hub.emit(_status())
+
+
+def _apply_default_settings(c: dict):
+    """Default control mode: the device's own auto mode, or the manual
+    gain/range saved from the drawer, plus the saved interval."""
     auto = c.get("sonar_mode_auto")
-    if auto is not None:
-        ping_service.command("set", key="mode_auto", value=int(auto))
+    if auto is None:
+        auto = 1                     # never saved: stock auto mode
+    ping_service.command("set", key="mode_auto", value=int(auto))
     if not auto:  # gain/range only meaningful in manual mode
         if c.get("sonar_gain_setting") is not None:
             ping_service.command("set", key="gain_setting",
@@ -261,13 +292,12 @@ def _apply_saved_settings():
     if c.get("sonar_speed_of_sound") is not None:
         ping_service.command("set", key="speed_of_sound",
                              value=int(c["sonar_speed_of_sound"]))
-    if c.get("sonar_ping_interval") is not None:
-        ping_service.command("set", key="ping_interval",
-                             value=int(c["sonar_ping_interval"]))
+    # never saved -> factory 100 ms (undoes the dynamic controller's interval)
+    ping_service.command("set", key="ping_interval",
+                         value=int(c.get("sonar_ping_interval") or 100))
     if c.get("sonar_ping_enable") is not None:
         ping_service.command("set", key="ping_enable",
                              value=int(c["sonar_ping_enable"]))
-    hub.emit(_status())
 
 
 # ────────────────────────────────────────────────────────────────────────
@@ -310,6 +340,7 @@ def _status() -> dict:
                    "baud": ping_service.baud,
                    "info": ping_service.info,
                    "simulator": (ping_service.port or "").upper() == "SIM"},
+        "control": ping_service.control_status(),
         "nav": nav.stats(),
         "recording": csvlog.status(),
         "config": cfg.to_dict(),
@@ -348,7 +379,8 @@ def api_ports():
     ports = [{"device": "SIM", "description": "Built-in sonar simulator"}]
     try:
         from serial.tools import list_ports
-        for p in list_ports.comports():
+        # include_links: udev symlinks such as /dev/sonar (stable across re-plugs)
+        for p in list_ports.comports(include_links=True):
             ports.append({"device": p.device, "description": p.description or ""})
     except Exception:
         pass
@@ -404,6 +436,8 @@ def api_settings_set(payload: dict = Body(...)):
 
 @app.post("/api/settings/factory")
 def api_settings_factory():
+    ping_service.set_control_mode("default")
+    cfg.update({"sonar_control_mode": "default"})
     res = ping_service.command("factory")
     if res.get("ok"):
         cfg.update({
@@ -416,6 +450,34 @@ def api_settings_factory():
             "sonar_scan_length": None,
         })
     return res
+
+
+# -- acquisition control mode ---------------------------------------------------
+@app.get("/api/control")
+def api_control_get():
+    return ping_service.control_status()
+
+
+@app.post("/api/control")
+def api_control_set(payload: dict = Body(...)):
+    """Switch the control mode: {"mode": "default" | "dynamic"}
+    ("sensor", the old name of default, is still accepted)."""
+    mode = payload.get("mode")
+    if mode == "sensor":
+        mode = "default"
+    if mode not in ("default", "dynamic"):
+        return JSONResponse({"ok": False, "error": "mode must be 'default' or 'dynamic'"},
+                            status_code=400)
+    prev = ping_service.control_mode
+    cfg.update({"sonar_control_mode": mode})
+    res = ping_service.set_control_mode(mode)
+    if mode == "default" and prev == "dynamic" and ping_service.connected:
+        # hand the sonar back: stock auto mode (or the saved manual settings)
+        # and the saved ping interval
+        threading.Thread(target=_apply_default_settings, args=(cfg.to_dict(),),
+                         daemon=True).start()
+    hub.emit(_status())
+    return {**res, "control": ping_service.control_status()}
 
 
 # -- SVS calculator ---------------------------------------------------------------

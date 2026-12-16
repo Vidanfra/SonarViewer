@@ -1,4 +1,13 @@
-﻿/* Echogram waterfall + A-scan + time axis. */
+﻿/* Echogram waterfall + A-scan + time axis.
+
+   Live pings are kept in a history buffer, so the echogram can be redrawn
+   at any vertical scale:
+     Column  the whole water column, fitted to the deepest scan end in view
+             (no depth limit);
+     Bottom  a window around the detected bottom whose height is a % of
+             the depth (Range slider: smaller = more resolution). The view
+             re-centres only when the bottom leaves its middle band.
+   While the view does not change, each new ping just scrolls the canvas. */
 "use strict";
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -11,13 +20,29 @@
   const tcv = $("wf-time");
   const tcx = tcv.getContext("2d");
   const W = cv.width, H = cv.height;
+  const BG = "#05070a";
 
-  /* offscreen 1-px column used for zoomed scrolling */
+  /* Bottom ranges of a ping (live message or playback row). The depth
+     source follows the control mode: sensor distance in Default mode, our
+     own leading-edge detection in dynamic mode. */
+  function bottoms(p) {
+    const ownMm = p.bottom_mm ?? p.bottom ?? null;
+    const mode = p.ctrl_mode ?? (p.depth_source === "own" ? "dynamic" : "default");
+    const useOwn = mode === "dynamic";
+    const sensor = p.distance / 1000;
+    const own = ownMm != null ? ownMm / 1000 : null;
+    return { sensor, own, useOwn,
+             primary: useOwn ? own : sensor, secondary: useOwn ? sensor : own,
+             conf: useOwn ? (p.bottom_conf ?? 0) : p.confidence };
+  }
+  const OWN_RGB = [64, 224, 255], SENSOR_RGB = [230, 90, 230];
+
+  /* offscreen 1-px column, stretched to the column width when drawn */
   const colCanvas = document.createElement("canvas");
   colCanvas.width = 1; colCanvas.height = H;
   const colCtx = colCanvas.getContext("2d");
 
-  /* â”€â”€ colour palettes â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
+  /* ── colour palettes ─────────────────────────────────── */
   const PALETTES = {
     sonar: [
       [0.00, [2, 4, 14]], [0.15, [8, 48, 107]], [0.35, [24, 100, 160]],
@@ -35,9 +60,7 @@
       [0.00, [5, 7, 10]], [1.00, [255, 255, 255]],
     ],
   };
-
   const R = new Uint8Array(256), G = new Uint8Array(256), B = new Uint8Array(256);
-
   function buildLUT(paletteName) {
     const stops = PALETTES[paletteName] || PALETTES.sonar;
     for (let i = 0; i < 256; i++) {
@@ -52,34 +75,82 @@
     }
   }
 
+  /* ── state ───────────────────────────────────────────── */
   let resX = 2;                   // px per ping (horizontal resolution)
-  let resY = 35;                  // px per metre of depth (vertical resolution)
-  let panDepth = 0;               // metres of depth at the top of the view (playback pan)
+  let resY = 10;                  // px per metre (set by the view)
+  let panDepth = 0;               // depth at the top of the view (m)
+  let viewMode = "column";        // column | bottom
+  let zoomPct = 25;               // bottom view height, % of the depth
   let timeMode = "elapsed";       // elapsed | clock
   let currentPalette = "sonar";
   let gain = 1.0;                 // display gain (amplifies faint echoes)
-  let blackLevel = 0;             // noise floor subtracted before gain (0â€“200)
-  const times    = new Float64Array(W);   // per-column timestamp (s); 0 = empty
-  const scanEnds  = new Float32Array(W);   // per-column scan-end depth (m); for depth autofit
+  let blackLevel = 0;             // noise floor subtracted before gain (0-200)
   let prefsInit = false;
 
-  /* playback state: null when live, otherwise the loaded datagram profiles */
-  let playback = null;            // { name, pings:[â€¦], totalDepth }
-  let playXpan = 0;               // 0..1 horizontal scroll fraction
-  let lastLivePing = null;        // last ping received in live mode (for depth autofit)
-  let autoFitDepthLive = false;   // when true, depth auto-fits on every ping
+  const HIST_MAX = 4000;          // live pings kept (>= canvas width at 1 px/ping)
+  const hist = [];                // {p, rx}: live pings, rx = browser receive time (s)
+  const times = new Float64Array(W);   // per-pixel-column timestamp (s); 0 = empty
+
+  let playback = null;            // { name, pings:[…] } while replaying a datagram
+  let playXpan = 1;               // 0..1 horizontal scroll fraction
 
   buildLUT(currentPalette);
-
-  ctx.fillStyle = "#05070a";
+  ctx.fillStyle = BG;
   ctx.fillRect(0, 0, W, H);
 
-  /* â”€â”€ depth <-> pixel mapping â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
-  const depthToY = (d) => (d - panDepth) * resY;         // metres -> canvas y (px)
-  const viewDepthSpan = () => H / resY;                  // metres visible top->bottom
-  const viewBottom = () => panDepth + viewDepthSpan();
+  const leverZ = () => App.config?.waterline_sonar_z_m || 0;
+  const depthToY = (d) => (d - panDepth) * resY;      // metres -> canvas y (px)
+  const viewSpan = () => H / resY;                    // metres visible top -> bottom
+  const liveCw = () => Math.max(1, Math.round(resX)); // live: whole pixels per ping
 
-  /* â”€â”€ depth axis (left) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
+  /* ── view planning ───────────────────────────────────── */
+  const scanEnd = (p) => (p.scan_start + p.scan_length) / 1000 + leverZ();
+  function bottomDepth(p) {
+    const b = bottoms(p);
+    const r = b.primary ?? b.sensor;
+    return r != null && r > 0 ? r + leverZ() : null;
+  }
+  /* robust current bottom: median of the last valid detections */
+  function refBottom(list, end) {
+    const v = [];
+    for (let i = end; i >= 0 && v.length < 7 && end - i < 40; i--) {
+      const d = bottomDepth(list[i]);
+      if (d != null) v.push(d);
+    }
+    if (!v.length) return null;
+    v.sort((a, b) => a - b);
+    return v[v.length >> 1];
+  }
+  function columnView(pings) {
+    let m = 0;
+    for (const p of pings) m = Math.max(m, scanEnd(p));
+    if (m < 1) m = 10;
+    return { top: 0, res: H / (m * 1.03), depth: null };
+  }
+  function bottomView(depth) {
+    const span = Math.max(0.5, depth * zoomPct / 100);
+    return { top: Math.max(0, depth - 0.6 * span), res: H / span, depth };
+  }
+  function changed(v) {
+    if (!v) return false;
+    const span = viewSpan(), vspan = H / v.res;
+    if (Math.abs(vspan - span) / span > (viewMode === "column" ? 0.04 : 0.15)) return true;
+    if (viewMode === "column") return panDepth !== 0;
+    return v.depth < panDepth + 0.25 * span || v.depth > panDepth + 0.8 * span;
+  }
+  const applyView = (v) => { if (v) { panDepth = v.top; resY = v.res; } };
+
+  function liveTargetView() {
+    if (!hist.length) return null;
+    if (viewMode === "column") {
+      const n = Math.ceil(W / liveCw());
+      return columnView(hist.slice(-n).map((h) => h.p));
+    }
+    const d = refBottom(hist.map((h) => h.p), hist.length - 1);
+    return d == null ? null : bottomView(d);
+  }
+
+  /* ── depth axis (left) ───────────────────────────────── */
   function niceStep(raw) {
     const p = Math.pow(10, Math.floor(Math.log10(raw)));
     for (const m of [1, 2, 5, 10]) if (raw <= m * p) return m * p;
@@ -89,33 +160,28 @@
     axc.clearRect(0, 0, ax.width, ax.height);
     axc.fillStyle = "#0d1116";
     axc.fillRect(0, 0, ax.width, ax.height);
-
-    /* grey blind-zone band (surface â†’ lever-arm Z) */
-    const leverZ = App.config?.waterline_sonar_z_m || 0;
-    if (leverZ > 0.001) {
+    const lz = leverZ();
+    if (lz > 0.001) {                     /* grey blind zone (surface -> transducer) */
       const y0 = Math.max(0, Math.round(depthToY(0)));
-      const y1 = Math.min(ax.height, Math.round(depthToY(leverZ)));
+      const y1 = Math.min(ax.height, Math.round(depthToY(lz)));
       if (y1 > y0) {
         axc.fillStyle = "rgba(90,100,115,0.35)";
         axc.fillRect(0, y0, ax.width, y1 - y0);
       }
     }
-
     axc.strokeStyle = "#39424d";
     axc.fillStyle = "#8b98a5";
     axc.font = "10px Consolas, monospace";
     axc.textAlign = "right";
-    const top = panDepth, bottom = viewBottom();
-    const step = niceStep(Math.max(0.1, (bottom - top) / 8));
+    const top = panDepth, bottom = panDepth + viewSpan();
+    const step = niceStep(Math.max(0.01, (bottom - top) / 8));
+    const nd = step < 0.1 ? 2 : (step < 1 ? 1 : 0);
     const first = Math.ceil(top / step) * step;
     for (let d = first; d <= bottom + 1e-6; d += step) {
       const y = depthToY(d);
       if (y < 8 || y > H - 2) continue;
-      axc.beginPath();
-      axc.moveTo(ax.width - 6, y);
-      axc.lineTo(ax.width, y);
-      axc.stroke();
-      axc.fillText(d.toFixed(step < 1 ? 1 : 0), ax.width - 8, Math.max(10, y + 3));
+      axc.beginPath(); axc.moveTo(ax.width - 6, y); axc.lineTo(ax.width, y); axc.stroke();
+      axc.fillText(d.toFixed(nd), ax.width - 8, Math.max(10, y + 3));
     }
     axc.save();
     axc.translate(11, H / 2);
@@ -125,7 +191,7 @@
     axc.restore();
   }
 
-  /* â”€â”€ time axis (bottom) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
+  /* ── time axis (bottom) ──────────────────────────────── */
   function fmtElapsed(s) {
     s = Math.round(s);
     if (s < 60) return `-${s}s`;
@@ -141,77 +207,37 @@
     tcx.strokeStyle = "#39424d";
     tcx.font = "10px Consolas, monospace";
     const nticks = 6;
-
-    if (playback) {
-      const pings = playback.pings, n = pings.length;
-      const cw = resX;
-      const first = playbackFirstPing();
-      for (let i = 0; i <= nticks; i++) {
-        const x = Math.round(i / nticks * (w - 1));
-        tcx.beginPath(); tcx.moveTo(x, 0); tcx.lineTo(x, 4); tcx.stroke();
-        const idx = Math.min(n - 1, Math.max(0, Math.round(first + x / cw)));
-        const t = pings[idx] && pings[idx].t;
-        if (!t) continue;
-        const label = new Date(t * 1000).toLocaleTimeString([], { hour12: false });
-        tcx.textAlign = i === 0 ? "left" : (i === nticks ? "right" : "center");
-        tcx.fillText(label, x, 15);
-      }
-      return;
-    }
-
     const now = Date.now() / 1000;
     for (let i = 0; i <= nticks; i++) {
       const x = Math.round(i / nticks * (w - 1));
       tcx.beginPath(); tcx.moveTo(x, 0); tcx.lineTo(x, 4); tcx.stroke();
-      const t = times[Math.min(w - 1, x)];
-      if (!t) continue;
-      let label;
-      if (timeMode === "clock") {
-        const d = new Date(t * 1000);
-        label = d.toLocaleTimeString([], { hour12: false });
+      let t, label;
+      if (playback) {
+        const pings = playback.pings;
+        const idx = Math.min(pings.length - 1, Math.max(0, Math.round(playbackFirst() + x / resX)));
+        t = pings[idx] && pings[idx].t;
+        if (!t) continue;
+        label = new Date(t * 1000).toLocaleTimeString([], { hour12: false });
       } else {
-        label = fmtElapsed(Math.max(0, now - t));
+        t = times[Math.min(w - 1, x)];
+        if (!t) continue;
+        label = timeMode === "clock" ? new Date(t * 1000).toLocaleTimeString([], { hour12: false })
+                                     : fmtElapsed(Math.max(0, now - t));
       }
       tcx.textAlign = i === 0 ? "left" : (i === nticks ? "right" : "center");
       tcx.fillText(label, x, 15);
     }
   }
 
-  /* â”€â”€ live vertical rescale (keeps existing history when resY changes) â”€ */
-  function setResYLive(newResY) {
-    if (newResY === resY) return;
-    const scale = newResY / resY;   // top is anchored at surface (panDepth = 0 live)
-    const tmp = document.createElement("canvas");
-    tmp.width = W; tmp.height = H;
-    tmp.getContext("2d").drawImage(cv, 0, 0);
-    ctx.fillStyle = "#05070a";
-    ctx.fillRect(0, 0, W, H);
-    ctx.drawImage(tmp, 0, 0, W, H, 0, 0, W, H * scale);
-    resY = newResY;
-    drawDepthAxis();
-  }
+  /* ── one ping -> one 1-px column (current view) ──────── */
+  const scaleAmplitude = (raw) => Math.min(255, Math.max(0, (raw - blackLevel) * gain)) | 0;
 
-  function clearEcho() {
-    ctx.fillStyle = "#05070a";
-    ctx.fillRect(0, 0, W, H);
-    times.fill(0);
-    scanEnds.fill(0);
-    drawTimeAxis();
-  }
-
-  /* â”€â”€ amplitude â†’ display index â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
-  function scaleAmplitude(raw) {
-    // Subtract noise floor then amplify. Result clamped to 0â€“255.
-    return Math.min(255, Math.max(0, (raw - blackLevel) * gain)) | 0;
-  }
-
-  /* â”€â”€ build a 1-px column for a ping (uses current resY / panDepth) â”€â”€â”€ */
   function buildColumnImageData(p) {
-    const leverZ = App.config?.waterline_sonar_z_m || 0;
-    const start = p.scan_start / 1000 + leverZ;   // shifted to depth-from-surface
+    const lz = leverZ();
+    const start = p.scan_start / 1000 + lz;        // depth from surface
     const len = p.scan_length / 1000;
     const end = start + len;
-    const dist = p.distance / 1000 + leverZ;       // sounding depth from surface
+    const bt = bottoms(p);
     const prof = p.profile || [];
     const n = prof.length || 1;
     const col = colCtx.createImageData(1, H);
@@ -219,81 +245,71 @@
     for (let r = 0; r < H; r++) {
       const depth = panDepth + r / resY;
       const o = r * 4;
-      if (leverZ > 0.001 && depth < leverZ) {
-        /* grey blind zone: transducer is here, no acoustic data */
+      if (lz > 0.001 && depth < lz) {             /* blind zone above the transducer */
         data[o] = 38; data[o + 1] = 44; data[o + 2] = 54; data[o + 3] = 255;
         continue;
       }
       let v = 0;
       if (depth >= start && depth <= end && len > 0) {
-        const raw = prof[Math.min(n - 1, Math.round((depth - start) / len * (n - 1)))] | 0;
-        v = scaleAmplitude(raw);
+        v = scaleAmplitude(prof[Math.min(n - 1, Math.round((depth - start) / len * (n - 1)))] | 0);
       }
       data[o] = R[v]; data[o + 1] = G[v]; data[o + 2] = B[v]; data[o + 3] = 255;
     }
-    const dr = Math.round(depthToY(dist));
-    const good = p.confidence >= (App.config?.min_confidence ?? 50);
-    for (let k = -1; k <= 1; k++) {
-      const r = dr + k;
-      if (r < 0 || r >= H) continue;
-      const o = r * 4;
-      data[o] = good ? 63 : 248; data[o + 1] = good ? 235 : 81; data[o + 2] = good ? 80 : 73;
+    if (bt.secondary != null) {                   /* reference range (1 px) */
+      const r = Math.round(depthToY(bt.secondary + lz));
+      const c = bt.useOwn ? SENSOR_RGB : OWN_RGB;
+      if (r >= 0 && r < H) { const o = r * 4; data[o] = c[0]; data[o + 1] = c[1]; data[o + 2] = c[2]; }
+    }
+    if (bt.primary != null) {                     /* depth source (3 px), green/red by confidence */
+      const dr = Math.round(depthToY(bt.primary + lz));
+      const good = bt.conf >= (App.config?.min_confidence ?? 50);
+      for (let k = -1; k <= 1; k++) {
+        const r = dr + k;
+        if (r < 0 || r >= H) continue;
+        const o = r * 4;
+        data[o] = good ? 63 : 248; data[o + 1] = good ? 235 : 81; data[o + 2] = good ? 80 : 73;
+      }
     }
     return col;
   }
-
-  /* â”€â”€ per-ping render (live only) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
-  function onPing(p) {
-    if (playback) return;               // playback mode ignores live pings
-    lastLivePing = p;
-    const leverZ = App.config?.waterline_sonar_z_m || 0;
-    const scanEnd = (p.scan_start + p.scan_length) / 1000 + leverZ;  // depth from surface
-    const cw = Math.max(1, Math.round(resX));
-    /* scroll the scan-end buffer left with the canvas */
-    scanEnds.copyWithin(0, cw);
-    scanEnds.fill(scanEnd, W - cw);
-    if (autoFitDepthLive) {
-      /* fit to the deepest scan end currently visible in the canvas */
-      let maxSE = 0;
-      for (let i = 0; i < W; i++) if (scanEnds[i] > maxSE) maxSE = scanEnds[i];
-      if (maxSE < 0.1) maxSE = scanEnd;
-      const target = Math.min(120, Math.max(10, H / maxSE));
-      if (target !== resY) { setResYLive(target); updateResDisplays(); }
-    }
-    /* scroll left by cw px */
-    ctx.drawImage(cv, cw, 0, W - cw, H, 0, 0, W - cw, H);
+  function drawColumn(p, x, w) {
     colCtx.putImageData(buildColumnImageData(p), 0, 0);
-    ctx.drawImage(colCanvas, 0, 0, 1, H, W - cw, 0, cw, H);
-    /* shift column timestamps */
-    const now = Date.now() / 1000;
-    times.copyWithin(0, cw);
-    times.fill(now, W - cw);
-    drawAscan(p);
+    ctx.drawImage(colCanvas, 0, 0, 1, H, x, 0, w, H);
   }
 
+  /* ── A-scan (right) ──────────────────────────────────── */
   function drawAscan(p) {
     const w = asc.width, h = asc.height;
-    ascx.fillStyle = "#05070a";
+    ascx.fillStyle = BG;
     ascx.fillRect(0, 0, w, h);
     if (!p) return;
-    const leverZ = App.config?.waterline_sonar_z_m || 0;
-    const start = p.scan_start / 1000 + leverZ;   // depth from surface
+    const lz = leverZ();
+    const start = p.scan_start / 1000 + lz;
     const len = p.scan_length / 1000;
-    const dist = p.distance / 1000 + leverZ;       // depth from surface
+    const bt = bottoms(p);
     const prof = p.profile || [];
     if (prof.length && len > 0) {
       ascx.strokeStyle = "#41b0ff";
       ascx.beginPath();
       for (let i = 0; i < prof.length; i++) {
-        const depth = start + i / (prof.length - 1) * len;
-        const y = depthToY(depth);
+        const y = depthToY(start + i / (prof.length - 1) * len);
         const x = 4 + (scaleAmplitude(prof[i]) / 255) * (w - 10);
         if (i === 0) ascx.moveTo(x, y); else ascx.lineTo(x, y);
       }
       ascx.stroke();
     }
+    if (bt.secondary != null) {
+      const y2 = depthToY(bt.secondary + lz);
+      const c = bt.useOwn ? SENSOR_RGB : OWN_RGB;
+      ascx.strokeStyle = `rgb(${c[0]},${c[1]},${c[2]})`;
+      ascx.setLineDash([1, 3]);
+      ascx.beginPath(); ascx.moveTo(0, y2); ascx.lineTo(w, y2); ascx.stroke();
+      ascx.setLineDash([]);
+    }
+    if (bt.primary == null) return;
+    const dist = bt.primary + lz;
     const y = depthToY(dist);
-    ascx.strokeStyle = p.confidence >= (App.config?.min_confidence ?? 50) ? "#3fb950" : "#f85149";
+    ascx.strokeStyle = bt.conf >= (App.config?.min_confidence ?? 50) ? "#3fb950" : "#f85149";
     ascx.setLineDash([4, 3]);
     ascx.beginPath(); ascx.moveTo(0, y); ascx.lineTo(w, y); ascx.stroke();
     ascx.setLineDash([]);
@@ -301,192 +317,181 @@
     ascx.font = "11px Consolas, monospace";
     ascx.fillText(`${dist.toFixed(2)} m`, 6, Math.max(12, y - 5));
     ascx.fillStyle = "#8b98a5";
-    ascx.fillText(`${p.confidence}%`, 6, Math.min(h - 4, y + 14));
+    ascx.fillText(`${bt.conf}%${bt.useOwn ? " own" : ""}`, 6, Math.min(h - 4, y + 14));
   }
 
-  /* â”€â”€ playback rendering â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
-  function playbackFirstPing() {
-    const n = playback.pings.length;
-    const cw = resX;
-    const maxScroll = Math.max(0, n - W / cw);
-    return playXpan * maxScroll;
-  }
-
-  function renderPlayback() {
-    if (!playback) return;
-    ctx.fillStyle = "#05070a";
+  /* ── live rendering ──────────────────────────────────── */
+  function renderLive() {               /* full redraw from the history */
+    ctx.fillStyle = BG;
     ctx.fillRect(0, 0, W, H);
-    const pings = playback.pings, n = pings.length;
-    const cw = resX;
-    const first = playbackFirstPing();
-    let pi = Math.floor(first);
-    let x = -(first - pi) * cw;
-    while (x < W && pi < n) {
-      colCtx.putImageData(buildColumnImageData(pings[pi]), 0, 0);
-      ctx.drawImage(colCanvas, 0, 0, 1, H, Math.round(x), 0, Math.ceil(cw) + 1, H);
-      x += cw; pi++;
-    }
-    /* centre marker (ties this column to a map position) */
-    const cx = Math.round(W / 2) + 0.5;
-    ctx.strokeStyle = "rgba(255,204,0,0.85)";
-    ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(cx, 0); ctx.lineTo(cx, H); ctx.stroke();
-    const centerIdx = Math.min(n - 1, Math.max(0, Math.round(first + (W / 2) / cw)));
-    const cp = pings[centerIdx];
-    if (cp) {
-      const leverZ = App.config?.waterline_sonar_z_m || 0;
-      const corrDist = cp.distance / 1000 + leverZ;
-      if (cp.lat != null && cp.lon != null)
-        App.emit("echo_cursor", { lat: cp.lat, lon: cp.lon, depth: corrDist });
-      drawAscan(cp);
-      $('depth-readout').textContent = `${corrDist.toFixed(2)} m`;
-      $("wf-pb-info").textContent = `ping ${centerIdx + 1}/${n}`
-        + (cp.t ? " Â· " + new Date(cp.t * 1000).toLocaleTimeString([], { hour12: false }) : "");
+    times.fill(0);
+    const cw = liveCw();
+    let x = W - cw;
+    for (let i = hist.length - 1; i >= 0 && x > -cw; i--, x -= cw) {
+      drawColumn(hist[i].p, x, cw);
+      for (let k = Math.max(0, x); k < Math.min(W, x + cw); k++) times[k] = hist[i].rx;
     }
     drawDepthAxis();
     drawTimeAxis();
+    drawAscan(hist.length ? hist[hist.length - 1].p : null);
+    updateZoomLabel();
+  }
+
+  function onPing(p) {
+    if (Array.isArray(p.profile)) p.profile = Uint8Array.from(p.profile);   // compact history
+    hist.push({ p, rx: Date.now() / 1000 });
+    if (hist.length > HIST_MAX) hist.splice(0, hist.length - HIST_MAX);
+    if (playback) return;                              /* replay keeps the screen */
+    const v = liveTargetView();
+    if (changed(v)) { applyView(v); renderLive(); return; }
+    const cw = liveCw();                               /* same view: scroll + new column */
+    ctx.drawImage(cv, cw, 0, W - cw, H, 0, 0, W - cw, H);
+    drawColumn(p, W - cw, cw);
+    times.copyWithin(0, cw);
+    times.fill(Date.now() / 1000, W - cw);
+    drawAscan(p);
+  }
+
+  function clearEcho() {
+    hist.length = 0;
+    ctx.fillStyle = BG;
+    ctx.fillRect(0, 0, W, H);
+    times.fill(0);
+    drawTimeAxis();
+    drawAscan(null);
+  }
+
+  /* ── playback rendering ──────────────────────────────── */
+  function playbackFirst() {
+    const n = playback.pings.length;
+    return playXpan * Math.max(0, n - W / resX);
+  }
+  function renderPlayback() {
+    if (!playback) return;
+    const pings = playback.pings, n = pings.length;
+    const first = playbackFirst();
+    const centerIdx = Math.min(n - 1, Math.max(0, Math.round(first + (W / 2) / resX)));
+    if (viewMode === "column") {
+      const a = Math.max(0, Math.floor(first)), b = Math.min(n, Math.ceil(first + W / resX) + 1);
+      applyView(columnView(pings.slice(a, b)));
+    } else {
+      const d = refBottom(pings, centerIdx);
+      if (d != null) applyView(bottomView(d));
+    }
+    ctx.fillStyle = BG;
+    ctx.fillRect(0, 0, W, H);
+    let pi = Math.floor(first);
+    let x = -(first - pi) * resX;
+    while (x < W && pi < n) {
+      drawColumn(pings[pi], Math.round(x), Math.ceil(resX) + 1);
+      x += resX; pi++;
+    }
+    const cx = Math.round(W / 2) + 0.5;                /* cursor: ties the column to the map */
+    ctx.strokeStyle = "rgba(255,204,0,0.85)";
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(cx, 0); ctx.lineTo(cx, H); ctx.stroke();
+    const cp = pings[centerIdx];
+    if (cp) {
+      const bt = bottoms(cp);
+      const corrDist = (bt.primary ?? bt.sensor) + leverZ();
+      if (cp.lat != null && cp.lon != null)
+        App.emit("echo_cursor", { lat: cp.lat, lon: cp.lon, depth: corrDist });
+      drawAscan(cp);
+      $("depth-readout").textContent = `${corrDist.toFixed(2)} m`;
+      $("wf-pb-info").textContent = `ping ${centerIdx + 1}/${n}`
+        + (cp.t ? " · " + new Date(cp.t * 1000).toLocaleTimeString([], { hour12: false }) : "");
+    }
+    drawDepthAxis();
+    drawTimeAxis();
+    updateZoomLabel();
   }
 
   function enterPlayback(res) {
-    const pings = res.pings || [];
-    const leverZ = App.config?.waterline_sonar_z_m || 0;
-    let totalDepth = 2 + leverZ;
-    for (const p of pings)
-      totalDepth = Math.max(totalDepth, (p.scan_start + p.scan_length) / 1000 + leverZ);
-    playback = { name: res.name, pings, totalDepth };
-    playXpan = 1;                  // start at the most recent ping
-    panDepth = 0;
-    /* fit the full depth range into the view initially */
-    resY = Math.max(10, Math.min(120, H / totalDepth));
-    updateResDisplays();
-    $("wf-pb-name").textContent = "â–¶ " + res.name;
+    playback = { name: res.name, pings: res.pings || [] };
+    App.echoPlayback = true;          /* panel stops writing the live depth in the header */
+    playXpan = 1;                                      /* start at the most recent ping */
+    $("wf-pb-name").textContent = "▶ " + res.name;
     $("wf-playbar").classList.remove("hidden");
     $("wf-xpan").value = "1000";
-    $("wf-ypan").value = "0";
-    updateYpanState();
     renderPlayback();
-    App.log(`Echogram playback: ${pings.length} pings from ${res.name}.`);
+    App.log(`Echogram playback: ${playback.pings.length} pings from ${res.name}.`);
   }
-
   function exitPlayback() {
     if (!playback) return;
     playback = null;
-    panDepth = 0;
+    App.echoPlayback = false;
     $("wf-playbar").classList.add("hidden");
     App.emit("echo_cursor", null);
-    clearEcho();
-    drawDepthAxis();
+    applyView(liveTargetView());
+    renderLive();
   }
 
-  function updateYpanState() {
-    const range = playback ? Math.max(0, playback.totalDepth - viewDepthSpan()) : 0;
-    $("wf-ypan").disabled = range <= 0;
-  }
+  const rerender = () => (playback ? renderPlayback() : (applyView(liveTargetView()), renderLive()));
 
-  function updateResDisplays() {
-    $("wf-resx").value = String(resX);
-    $("wf-resy").value = String(Math.round(resY));
+  /* ── view mode + range slider ────────────────────────── */
+  function updateZoomLabel() {
+    const span = viewSpan();
+    $("wf-zoom-val").textContent = viewMode === "bottom"
+      ? `${zoomPct}% · ${span < 10 ? span.toFixed(1) : span.toFixed(0)} m`
+      : `0–${(panDepth + span).toFixed(0)} m`;
   }
-  /* â”€â”€ autofit helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
+  function setViewMode(mode, persist = true) {
+    viewMode = mode === "bottom" ? "bottom" : "column";
+    $("btn-view-column").classList.toggle("active", viewMode === "column");
+    $("btn-view-bottom").classList.toggle("active", viewMode === "bottom");
+    $("wf-zoom").disabled = viewMode !== "bottom";
+    $("wf-zoom-lbl").classList.toggle("off", viewMode !== "bottom");
+    rerender();
+    if (persist) App.api("/api/config", "POST", { echo_view: viewMode });
+  }
+  $("btn-view-column").onclick = () => setViewMode("column");
+  $("btn-view-bottom").onclick = () => setViewMode("bottom");
+  $("wf-zoom").oninput = (e) => { zoomPct = parseInt(e.target.value, 10) || 25; rerender(); };
+  $("wf-zoom").onchange = () => App.api("/api/config", "POST", { echo_bottom_pct: zoomPct });
+
+  /* ── time resolution ─────────────────────────────────── */
+  function updateResDisplays() { $("wf-resx").value = String(resX); }
   function autoFitTime() {
-    if (playback) {
-      const n = playback.pings.length;
-      // fit all pings in the canvas width; clamp between 0.25 and 8
-      resX = Math.min(8, Math.max(0.25, W / Math.max(1, n)));
-    } else {
-      resX = 0.25;    // show maximum live history (finest resolution)
-    }
+    resX = playback ? Math.min(8, Math.max(0.25, W / Math.max(1, playback.pings.length)))
+                    : 0.25;                            /* live: longest history (1 px/ping) */
     updateResDisplays();
-    if (playback) renderPlayback();
-    App.api('/api/config', 'POST', { echo_res_x: resX });
+    rerender();
+    App.api("/api/config", "POST", { echo_res_x: resX });
   }
+  $("wf-resx").oninput = (e) => { resX = parseFloat(e.target.value) || 0.25; rerender(); };
+  $("wf-resx").onchange = () => App.api("/api/config", "POST", { echo_res_x: resX });
+  $("btn-fit-time").onclick = autoFitTime;
 
-  function autoFitDepth() {
-    if (playback) {
-      // fit the scan window of the ping currently under the cursor
-      const n = playback.pings.length;
-      const first = playbackFirstPing();
-      const centerIdx = Math.min(n - 1, Math.max(0, Math.round(first + (W / 2) / resX)));
-      const cp = playback.pings[centerIdx];
-      if (!cp) return;
-      const leverZ = App.config?.waterline_sonar_z_m || 0;
-      const scanStart = cp.scan_start / 1000 + leverZ;
-      const scanEnd   = (cp.scan_start + cp.scan_length) / 1000 + leverZ;
-      const scanRange = Math.max(0.1, scanEnd - scanStart);
-      resY     = Math.min(120, Math.max(10, H / scanRange));
-      panDepth = scanStart;
-      // update the ypan slider to reflect the new panDepth
-      const range = Math.max(0, playback.totalDepth - viewDepthSpan());
-      $('wf-ypan').value = range > 0 ? String(Math.round(panDepth / range * 1000)) : '0';
-      updateYpanState();
-      updateResDisplays();
-      renderPlayback();
-    } else {
-      // toggle the live latch
-      autoFitDepthLive = !autoFitDepthLive;
-      $('btn-fit-depth').classList.toggle('active', autoFitDepthLive);
-      if (autoFitDepthLive) {
-        // apply immediately using the max visible scan depth in the buffer
-        let maxSE = 0;
-        for (let i = 0; i < W; i++) if (scanEnds[i] > maxSE) maxSE = scanEnds[i];
-        if (maxSE < 0.1 && lastLivePing)
-          maxSE = (lastLivePing.scan_start + lastLivePing.scan_length) / 1000
-                  + (App.config?.waterline_sonar_z_m || 0);
-        if (maxSE > 0.1) {
-          setResYLive(Math.min(120, Math.max(10, H / maxSE)));
-          updateResDisplays();
-        }
-      }
-    }
-    App.api('/api/config', 'POST', { echo_res_y: Math.round(resY) });
-  }
-  /* â”€â”€ echo drawer controls â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
-  function updateGainDisplay() {
-    $("cur-echo-gain").textContent = gain.toFixed(2) + "Ã—";
-  }
-  function updateBlackDisplay() {
-    $("cur-echo-black").textContent = blackLevel;
-  }
-
+  /* ── echo drawer controls ────────────────────────────── */
+  const updateGainDisplay = () => { $("cur-echo-gain").textContent = gain.toFixed(2) + "×"; };
+  const updateBlackDisplay = () => { $("cur-echo-black").textContent = blackLevel; };
   $("in-echo-palette").onchange = async (e) => {
     currentPalette = e.target.value;
     buildLUT(currentPalette);
+    rerender();
     await App.api("/api/config", "POST", { echo_palette: currentPalette });
   };
-
-  $("in-echo-gain").oninput = (e) => {
-    gain = parseFloat(e.target.value);
-    updateGainDisplay();
-  };
+  $("in-echo-gain").oninput = (e) => { gain = parseFloat(e.target.value); updateGainDisplay(); };
   $("in-echo-gain").onchange = async (e) => {
-    gain = parseFloat(e.target.value);
-    updateGainDisplay();
+    gain = parseFloat(e.target.value); updateGainDisplay(); rerender();
     await App.api("/api/config", "POST", { echo_gain: gain });
   };
-
-  $("in-echo-black").oninput = (e) => {
-    blackLevel = parseInt(e.target.value, 10);
-    updateBlackDisplay();
-  };
+  $("in-echo-black").oninput = (e) => { blackLevel = parseInt(e.target.value, 10); updateBlackDisplay(); };
   $("in-echo-black").onchange = async (e) => {
-    blackLevel = parseInt(e.target.value, 10);
-    updateBlackDisplay();
+    blackLevel = parseInt(e.target.value, 10); updateBlackDisplay(); rerender();
     await App.api("/api/config", "POST", { echo_black_level: blackLevel });
   };
-
   $("btn-echo-reset").onclick = async () => {
     gain = 1.0; blackLevel = 0; currentPalette = "sonar";
     buildLUT(currentPalette);
     $("in-echo-palette").value = currentPalette;
     $("in-echo-gain").value = gain;
     $("in-echo-black").value = blackLevel;
-    updateGainDisplay(); updateBlackDisplay();
+    updateGainDisplay(); updateBlackDisplay(); rerender();
     await App.api("/api/config", "POST", {
       echo_palette: currentPalette, echo_gain: gain, echo_black_level: blackLevel,
     });
   };
-
-  /* exposed so settings.js can refresh the drawer inputs on open */
   App.loadEchoDrawer = () => {
     $("in-echo-palette").value = currentPalette;
     $("in-echo-gain").value = gain;
@@ -494,65 +499,33 @@
     updateGainDisplay(); updateBlackDisplay();
   };
 
-  /* â”€â”€ resolution / pan / time-mode controls â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
-  $("wf-resx").oninput = (e) => {
-    resX = parseFloat(e.target.value) || 0.25;
-    if (playback) { updateYpanState(); renderPlayback(); }
-  };
-  $("wf-resx").onchange = async (e) => {
-    resX = parseFloat(e.target.value) || 0.25;
-    await App.api("/api/config", "POST", { echo_res_x: resX });
-  };
-  $("wf-resy").oninput = (e) => {
-    const ny = parseInt(e.target.value, 10) || 10;    // manual slider interaction disables the live depth autofit latch
-    if (!playback && autoFitDepthLive) {
-      autoFitDepthLive = false;
-      $('btn-fit-depth').classList.remove('active');
-    }    if (playback) { resY = ny; updateYpanState(); renderPlayback(); }
-    else setResYLive(ny);
-  };
-  $("wf-resy").onchange = async () => {
-    await App.api("/api/config", "POST", { echo_res_y: Math.round(resY) });
-  };
-
+  /* ── playback navigation ─────────────────────────────── */
   $("wf-xpan").oninput = (e) => {
     if (!playback) return;
     playXpan = (parseInt(e.target.value, 10) || 0) / 1000;
     renderPlayback();
   };
-  $("wf-ypan").oninput = (e) => {
-    if (!playback) return;
-    const range = Math.max(0, playback.totalDepth - viewDepthSpan());
-    panDepth = (parseInt(e.target.value, 10) || 0) / 1000 * range;
-    renderPlayback();
-  };
-  $("btn-fit-time").onclick  = autoFitTime;
-  $("btn-fit-depth").onclick = autoFitDepth;
-  $("btn-pb-exit").onclick   = exitPlayback;
+  $("btn-pb-exit").onclick = exitPlayback;
 
-  /* â”€â”€ mouse wheel: depth pan (plain) / time scroll (Shift) â”€â”€ */
+  /* wheel: Shift = scroll time (playback) · plain = range around the bottom */
   cv.addEventListener("wheel", (e) => {
-    if (!playback) return;
-    e.preventDefault();
     const delta = Math.sign(e.deltaY);
-    if (e.shiftKey) {
-      /* Shift + wheel â†’ scroll time */
+    if (playback && (e.shiftKey || viewMode !== "bottom")) {
+      e.preventDefault();
       const nv = Math.min(1000, Math.max(0, parseInt($("wf-xpan").value, 10) + delta * 15));
       $("wf-xpan").value = String(nv);
       playXpan = nv / 1000;
-    } else {
-      /* plain wheel â†’ pan depth */
-      const nv = Math.min(1000, Math.max(0, parseInt($("wf-ypan").value, 10) + delta * 20));
-      $("wf-ypan").value = String(nv);
-      const range = Math.max(0, playback.totalDepth - viewDepthSpan());
-      panDepth = nv / 1000 * range;
+      renderPlayback();
+    } else if (viewMode === "bottom" && !e.shiftKey) {
+      e.preventDefault();
+      zoomPct = Math.min(100, Math.max(3, zoomPct + delta * (zoomPct < 15 ? 1 : 3)));
+      $("wf-zoom").value = String(zoomPct);
+      rerender();
     }
-    renderPlayback();
   }, { passive: false });
 
-  /* â”€â”€ mouse drag: scroll time (moves the view under the fixed cursor) â”€â”€ */
-  let dragState = null;   // { startX, startPlayXpan }
-  cv.style.cursor = "default";
+  /* drag (playback): scroll time under the fixed cursor */
+  let dragState = null;
   cv.addEventListener("mousedown", (e) => {
     if (!playback) return;
     e.preventDefault();
@@ -561,12 +534,8 @@
   });
   window.addEventListener("mousemove", (e) => {
     if (!dragState || !playback) return;
-    const dx = e.clientX - dragState.startX;
-    const n = playback.pings.length;
-    const maxScroll = Math.max(1, n - W / resX);
-    /* drag LEFT (dx < 0) â†’ newer pings; drag RIGHT â†’ older pings */
-    const dPan = -dx / (resX * maxScroll);
-    playXpan = Math.min(1, Math.max(0, dragState.startPlayXpan + dPan));
+    const maxScroll = Math.max(1, playback.pings.length - W / resX);
+    playXpan = Math.min(1, Math.max(0, dragState.startPlayXpan - (e.clientX - dragState.startX) / (resX * maxScroll)));
     $("wf-xpan").value = String(Math.round(playXpan * 1000));
     renderPlayback();
   });
@@ -584,14 +553,13 @@
     clearEcho(); App.log("Echogram cleared.");
   };
 
-  /* â”€â”€ datagram echogram playback (triggered from the map data panel) â”€ */
+  /* ── datagram echogram playback (from the map data panel) ── */
   App.on("datagram_echogram", async (info) => {
     if (!info) { exitPlayback(); return; }
     if (App.status?.recording?.active) {
       App.log("Stop recording before opening echogram playback.", true); return;
     }
-    const res = await App.api("/api/datagrams/echogram", "POST",
-      { name: info.name, path: info.path });
+    const res = await App.api("/api/datagrams/echogram", "POST", { name: info.name, path: info.path });
     if (!res || !res.ok) { App.log(`Echogram load failed: ${res?.error || "unknown"}`, true); return; }
     if (!res.pings || !res.pings.length) { App.log("Datagram has no profile_data to display.", true); return; }
     enterPlayback(res);
@@ -602,19 +570,20 @@
     if (!c || prefsInit) return;
     prefsInit = true;
     resX           = c.echo_res_x        || c.echo_px_per_ping || 2;
-    resY           = c.echo_res_y        || 35;
     timeMode       = c.echo_time_mode    || "elapsed";
     currentPalette = c.echo_palette      || "sonar";
     gain           = c.echo_gain         ?? 1.0;
     blackLevel     = c.echo_black_level  ?? 0;
+    zoomPct        = c.echo_bottom_pct   || 25;
     buildLUT(currentPalette);
     updateResDisplays();
+    $("wf-zoom").value         = String(zoomPct);
     $("wf-timemode").value     = timeMode;
     $("in-echo-palette").value = currentPalette;
     $("in-echo-gain").value    = gain;
     $("in-echo-black").value   = blackLevel;
     updateGainDisplay(); updateBlackDisplay();
-    drawDepthAxis();
+    setViewMode(c.echo_view || "column", false);
   });
 
   drawDepthAxis();

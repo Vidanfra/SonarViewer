@@ -290,3 +290,56 @@ hr { border: none; border-top: 1px solid var(--border); margin: 14px 0; }
 .leaflet-control-layers, .leaflet-bar a {
   background: var(--bg2); color: var(--fg); border-color: var(--border);
 }
+
+/* Acquisition control (sonar drawer) */
+.setting input.dyn-rate { flex: 1 1 140px; min-width: 120px; }
+.dyn-tuning { margin: 4px 0 8px; }
+.dyn-tuning summary { cursor: pointer; color: var(--muted); font-size: 12px; margin: 4px 0; }
+.dyn-tuning .setting input[type=number] { width: 64px; }
+button:disabled { opacity: .4; cursor: not-allowed; }
+button:disabled:hover { border-color: var(--border); }
+.pval.warn { color: #d29922; }
+
+/* ControlUSV info markers on the map */
+.leaflet-tooltip.route-mark-label { background: rgba(13,17,22,.78); color: #dfe6ee; border: none;
+  box-shadow: none; font-size: 11px; padding: 1px 5px; }
+.leaflet-tooltip.route-mark-label::before { display: none; }
+
+/* two-row top-bar groups */
+.tb-group.two { flex-direction: column; align-items: stretch; gap: 3px; padding: 3px 8px; }
+.tb-row { display: flex; align-items: center; gap: 6px; min-height: 24px; }
+.tb-row select { padding: 2px 5px; font-size: 12px; }
+#port-select { max-width: 190px; }
+.tb-sub { font-size: 11px; color: var(--muted); }
+.tb-val { font: 600 11px Consolas, monospace; color: var(--fg); white-space: nowrap; min-width: 92px; }
+.tb-acq { min-width: 330px; }
+.acq-sliders { gap: 3px 10px; flex-wrap: wrap; }   /* one line on wide screens, wraps on narrow ones */
+.tb-group.tb-acq { flex: 0 1 auto; min-width: 0; }
+.acq-unit { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.acq-range { width: 78px; }
+.acq-unit .tb-val { font-size: 10.5px; }
+#cur-dyn-rate { min-width: 188px; }
+#cur-dyn-gain { min-width: 128px; }
+#cur-dyn-window { min-width: 128px; }
+#topbar { flex-wrap: nowrap; }
+#brand, #topbar button, .tb-label, .tb-sub { white-space: nowrap; }
+.tb-group:not(.tb-acq) { flex-shrink: 0; }
+#cur-ctrl.warn { color: var(--warn); border-color: var(--warn); }
+/* segmented toggle */
+.segbtn { display: inline-flex; border: 1px solid var(--border); border-radius: 5px; overflow: hidden; }
+.segbtn button { border: none; border-radius: 0; background: var(--bg3); }
+.segbtn button + button { border-left: 1px solid var(--border); }
+.segbtn button.active { background: #1f4fa0; color: #fff; border-color: var(--border); }
+#wf-zoom-lbl.off { opacity: .4; }
+
+/* depth-source tags in the Ping panel (same colours as the echogram markers) */
+.src-tag { display: inline-block; font: 700 9px Consolas, monospace; letter-spacing: .04em;
+  padding: 0 4px; border-radius: 3px; margin-left: 4px; vertical-align: 1px; border: 1px solid; }
+.src-tag.dyn { color: #40e0ff; border-color: #40e0ff66; background: #40e0ff14; }
+.src-tag.def { color: #e65ae6; border-color: #e65ae666; background: #e65ae614; }
+
+.rows .pval .conf-ok { color: var(--ok); font-weight: 600; }
+.rows .pval .conf-bad { color: var(--err); font-weight: 600; }
+
+.segbtn.seg-xs button { padding: 1px 6px; font-size: 11px; }
+#cur-dyn-rate.lim { color: var(--warn); }

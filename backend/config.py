@@ -52,6 +52,32 @@ DEFAULTS = {
     "sonar_scan_start": None,       # mm
     "sonar_scan_length": None,      # mm
     "sonar_ping_enable": None,      # 0/1
+    # Acquisition control mode (re-applied on connect)
+    #   default -> the sonar's own settings (stock auto mode, or the manual
+    #              gain/range set in the drawer); depth = sensor distance
+    #              ("sensor" in older configs means the same)
+    #   dynamic -> our bottom tracking drives window, gain and ping rate;
+    #              depth = our leading-edge detection
+    "sonar_control_mode": "default",
+    # Own bottom detection (runs in both modes, always logged)
+    "det_method": "onset",          # onset (20-80 % edge extrapolated to noise) | threshold
+    "det_edge_frac": 0.5,           # threshold method: level as a fraction of (peak - noise)
+    "det_blank_m": 0.2,             # ignore echoes closer than this to the transducer (m); ringing is skipped by shape
+    "trk_accel": 1.0,               # tracker process noise: bottom range acceleration (m/s^2)
+    # Dynamic control
+    "dyn_rate_mode": "dynamic",     # dynamic (follows the depth, slider in %) | fixed (constant Hz, capped at the safe max)
+    "dyn_rate_pct": 100,            # dynamic: 0 % = 1 Hz, 100 % = max safe rate for the depth
+    "dyn_rate_fixed_hz": 5.0,       # fixed: requested constant ping rate (Hz)
+    "dyn_rate_cap_hz": 15.0,        # absolute ping-rate cap (Hz)
+    "dyn_min_interval_ms": 50,      # never request a shorter ping interval (ms)
+    "dyn_multiple_guard_m": 1.0,    # keep previous-ping multiples this far outside the window (m)
+    "dyn_window_mode": "bottom",    # record: bottom (narrow dynamic window) | column (transducer -> below the bottom)
+    "dyn_window_pct": 50,           # Window slider: margins 0 % = 2 %, 50 % = ~8 %, 100 % = 35 % of depth
+    "dyn_above_min_m": 1.5,         # window margin above the bottom, minimum (m)
+    "dyn_below_min_m": 2.0,         # window margin below the bottom, minimum (m)
+    "dyn_min_window_m": 2.0,        # minimum scan length (raised automatically if the sonar refuses)
+    "dyn_max_range_m": 100.0,       # deepest scan end used by the search (m)
+    "dyn_gain_pct": 50,             # Gain slider: bottom-echo peak target 0 % = ~20, 50 % = ~135, 100 % = 250 counts
     # Echogram display
     "echo_px_per_ping": 1,          # (legacy) horizontal pixels advanced per ping
     "echo_time_mode": "elapsed",    # elapsed | clock
@@ -59,7 +85,9 @@ DEFAULTS = {
     "echo_gain": 1.0,               # display gain (> 1 brightens faint echoes)
     "echo_black_level": 0,          # noise floor subtracted before gain (0–200)
     "echo_res_x": 2,                # horizontal resolution (pixels per ping)
-    "echo_res_y": 35,               # vertical resolution (pixels per metre of depth)
+    "echo_res_y": 35,               # (legacy) vertical resolution, now set by the view
+    "echo_view": "column",          # column (whole water column) | bottom (follow the bottom)
+    "echo_bottom_pct": 25,          # bottom view height, % of the depth
     # XYZ export preferences
     "export_source": "live",        # live | file
     "export_kind": "grid",          # grid | raw

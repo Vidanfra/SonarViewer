@@ -1,7 +1,7 @@
 fastapi>=0.110
 uvicorn[standard]>=0.29
 pyserial>=3.5
-bluerobotics-ping>=0.1.4
+bluerobotics-ping>=0.2.4      # tested; older releases have other message tables
 numpy>=1.26
 scipy>=1.11
 pillow>=10.0

@@ -1,6 +1,6 @@
 # Variables del datagrama SonarViewer
 
-Dec 1, 2026 · @Vicente
+Dec 1, 2026 · @Vicente · actualizado el 16/12/2026 (detección propia y modo dinámico)
 
 Cada fila del datagrama CSV es un ping del sonar Ping1D, unido a la navegación de ControlUSV interpolada al instante de ese ping. Las columnas de navegación se omiten si se desactiva «Log navigation», y `profile_data` si se desactiva «Water column».
 
@@ -10,27 +10,46 @@ Estas columnas permiten comprobar que cada ping se ha asociado a la posición co
 
 | Variable | Unidad | Significado | Importancia |
 | --- | --- | --- | --- |
-| `utc_ping` | ISO UTC | Instante en que el PC recibió el ping, con el reloj del PC. | Referencia temporal de la fila; ordena los sondeos. |
+| `utc_ping` | ISO UTC | Instante en que el perfil del ping empezó a llegar al PC, con el reloj del PC (fin de la recepción menos el tiempo de transmisión serie del mensaje, ~20 ms a 115200 baudios). Desde el 16/12/2026; antes era el fin de la recepción. | Referencia temporal de la fila; ordena los sondeos. |
 | `utc_nav` | ISO UTC | Instante del ping traducido al reloj del barco (utc\_ping + desfase de reloj PC–barco). Es el instante al que se interpola la navegación. | Permite auditar la sincronización; la diferencia con utc\_ping es el desfase de reloj. |
 | `utc_state` | ISO UTC | Época de la solución de navegación (EKF) más cercana al ping. | Indica la edad de la solución usada; las fijas se ordenan por este tiempo. |
 | `match_gap_s` | s | Separación entre las dos soluciones de navegación entre las que se interpoló el ping (o tiempo de extrapolación si no había una posterior). | Valores altos indican navegación entrecortada; por encima del límite configurado el ping se rechaza (`nav_gap`). A 10 Hz lo normal es ≈ 0,1 s. |
 
 ## Medida del sonar
 
-Es la medida principal del levantamiento y los parámetros con los que el Ping1D la obtuvo. La profundidad se calcula como `depth_m = distance_mm / 1000 + waterline_sonar_z`.
+Es la medida principal del levantamiento y los parámetros con los que el Ping1D la obtuvo. La profundidad se calcula con la distancia que indica `depth_source`: `depth_m = distance_mm / 1000 + waterline_sonar_z` en modo Default y `depth_m = bottom_mm / 1000 + waterline_sonar_z` en modo dinámico (ver «Detección propia y control de adquisición»).
 
 | Variable | Unidad | Significado | Importancia |
 | --- | --- | --- | --- |
-| `ping_number` | — | Contador de pings del propio sonar. | Detecta pings perdidos (saltos en la numeración). |
-| `distance_mm` | mm | Distancia oblicua medida por el sonar desde el transductor hasta el fondo. | Medida bruta; base de la profundidad, de la huella del haz y de la altura elipsoidal del fondo. |
-| `depth_m` | m | Profundidad desde la superficie del agua: distancia + offset línea de flotación–sonar. | Valor que se usa en el mapa, el grid y la exportación XYZ. |
-| `confidence_pct` | % | Confianza del sonar en que el eco detectado es el fondo (0–100). | Filtro de calidad: por debajo del mínimo configurado el sondeo se rechaza. |
+| `ping_number` | — | Contador de pings del propio sonar. | Detecta pings perdidos (saltos en la numeración). Desde el 16/12/2026 la adquisición es en modo continuo y no debería haber saltos; hasta entonces se perdía ~1 de cada 2 pings y había un hueco cada ~5 s. |
+| `distance_mm` | mm | Distancia oblicua que da el firmware del sonar desde el transductor hasta el fondo. En modo auto está filtrada (~1,5 s de retraso) y cae 0,5–0,9 m por detrás del inicio del eco. | Medida del sensor; base de la profundidad en modo sensor. |
+| `depth_m` | m | Profundidad desde la superficie del agua: distancia de la fuente `depth_source` + offset línea de flotación–sonar. Vacía si no hay fondo detectado. | Valor que se usa en el mapa, el grid y la exportación XYZ. |
+| `confidence_pct` | % | Confianza del firmware del sonar en que el eco detectado es el fondo (0–100). | Filtro de calidad en modo Default: por debajo del mínimo configurado el sondeo se rechaza. |
 | `transmit_duration_us` | µs | Duración del pulso emitido. | Más largo = más alcance pero peor resolución vertical. |
 | `scan_start_mm` | mm | Inicio de la ventana de búsqueda del fondo. | Junto con scan\_length define dónde puede detectarse el fondo y la escala de `profile_data`. |
 | `scan_length_mm` | mm | Longitud de esa ventana. | Si el fondo queda fuera, la medida no es válida. |
 | `gain_setting` | 0–6 | Ganancia del receptor (0,6× a 144×). | Explica cambios de intensidad en la columna de agua y en la confianza. |
 | `sound_speed_mms` | mm/s | Velocidad del sonido usada para convertir tiempo de ida y vuelta en distancia. | Un error del 1 % en este valor produce un error del 1 % en la profundidad. |
-| `ping_interval_ms` | ms | Intervalo configurado entre pings. | Determina la densidad de sondeos a lo largo de la línea. |
+| `ping_interval_ms` | ms | Intervalo pedido al sonar entre pings (en modo dinámico, el que fija el control). El firmware lo alarga si el rango no le permite más. | Determina la densidad de sondeos a lo largo de la línea. |
+
+## Detección propia y control de adquisición
+
+Desde el 16/12/2026 SonarViewer detecta el fondo por su cuenta en cada ping, en los dos modos, a partir de `profile_data`. La detección se hace ping a ping, sin filtrar entre pings, así que no tiene el retraso del firmware. El fondo es la **primera llegada significativa** dentro de la zona de búsqueda y su distancia es el **inicio del eco** (*onset*): la recta que pasa por los cruces del 20 % y el 80 % del flanco de subida, prolongada hasta el nivel de ruido. No depende de la ganancia ni de si el eco satura.
+
+Un seguidor (filtro de Kalman de distancia y velocidad de cambio) predice dónde estará el fondo en el ping siguiente. La predicción solo se usa para limitar la zona de búsqueda y colocar la ventana; nunca sustituye a la medida.
+
+En **modo Default** el sonar trabaja con sus propios ajustes y `depth_m` sale de `distance_mm`. En **modo dinámico** SonarViewer controla la ventana de escaneo (estrecha, alrededor del fondo), la ganancia (para que el eco no sature) y el ping rate, y `depth_m` sale de `bottom_mm`.
+
+| Variable | Unidad | Significado | Importancia |
+| --- | --- | --- | --- |
+| `ctrl_mode` | texto | Modo de control del ping: `default` o `dynamic` (`sensor` en datagramas del 16–18/12/2026 equivale a `default`). | Indica quién fijaba ventana, ganancia e intervalo. |
+| `depth_source` | texto | Distancia usada para `depth_m`: `sensor` (`distance_mm`) u `own` (`bottom_mm`). | Permite reprocesar con la otra fuente. |
+| `bottom_mm` | mm | Distancia transductor–fondo de nuestra detección (inicio del eco). Vacía si no se detectó fondo. | Medida sin retraso; se registra también en modo Default para comparar. |
+| `bottom_conf_pct` | % | Confianza de nuestra detección (0–100): relación señal/ruido, ambigüedad de la primera llegada y coherencia con la predicción del seguidor. Limitada a 40 mientras el seguidor no está enganchado. | Filtro de calidad en modo dinámico. |
+| `bottom_accepted` | 0/1 | 1 si el seguidor aceptó la detección (dentro de la zona esperada). | Una detección no aceptada no es válida en modo dinámico. |
+| `bottom_peak` | 0–255 | Valor máximo del eco de fondo elegido. | Lo usa el control de ganancia (objetivo 100–220 por defecto). |
+| `bottom_sat_n` | muestras | Número de muestras saturadas (≥ 250) en el eco de fondo. | 0 indica que el eco conserva su forma; en modo auto suele haber decenas. |
+| `track_state` | texto | Estado del seguidor: `LOCK` (fondo enganchado) o `SEARCH` (buscando). | En modo dinámico, `SEARCH` significa que la ventana se está abriendo para recuperar el fondo. |
 
 ## Navegación del CRP
 
@@ -62,7 +81,7 @@ Indican cuánto fiarse de la posición de cada sondeo. Se toman de la solución 
 
 ## Posición y alturas del sonar
 
-Posición real del transductor, calculada desde el CRP con el brazo de palanca, el rumbo, el balance y el cabeceo. Los offsets guardados en cada fila permiten reprocesar el datagrama sin la configuración original. La altura elipsoidal del fondo se obtiene como `sonar_ellipsoidal_height − distance_mm / 1000`.
+Posición real del transductor, calculada desde el CRP con el brazo de palanca, el rumbo, el balance y el cabeceo. Los offsets guardados en cada fila permiten reprocesar el datagrama sin la configuración original. La altura elipsoidal del fondo se obtiene como `sonar_ellipsoidal_height − distancia / 1000`, con la distancia de la fuente `depth_source` (`distance_mm` o `bottom_mm`).
 
 | Variable | Unidad | Significado | Importancia |
 | --- | --- | --- | --- |
@@ -80,8 +99,8 @@ Solo los sondeos con `valid = 1` entran en el grid, el mapa y la exportación; l
 
 | Variable | Unidad | Significado | Importancia |
 | --- | --- | --- | --- |
-| `valid` | 0/1 | 1 si el ping tiene navegación asociada y supera la confianza mínima. | Filtro principal al procesar. |
-| `reject_reason` | texto | Motivo del rechazo: `low_confidence` (confianza baja), `nav_gap` (hueco de navegación demasiado largo) o `no_nav` (sin navegación). Vacío si es válido. | Distingue problemas del sonar de problemas de navegación. |
+| `valid` | 0/1 | 1 si el ping tiene navegación asociada, hay fondo y su confianza (la de la fuente `depth_source`) supera el mínimo. | Filtro principal al procesar. |
+| `reject_reason` | texto | Motivo del rechazo: `low_confidence` (confianza baja), `no_bottom` (no se detectó fondo, solo en modo dinámico), `nav_gap` (hueco de navegación demasiado largo) o `no_nav` (sin navegación). Vacío si es válido. | Distingue problemas del sonar de problemas de navegación. |
 
 ## GNSS bruto del receptor
 
@@ -108,3 +127,5 @@ Valores tal como los da el receptor GNSS, en la antena y no en el CRP. Se toman 
 `profile_data` guarda el perfil completo del eco de cada ping: una lista de intensidades de 0 a 255 separadas por espacios, del extremo cercano al lejano de la ventana de escaneo. Cada muestra corresponde a una distancia entre `scan_start_mm` y `scan_start_mm + scan_length_mm`.
 
 Es la columna que más ocupa, pero es la única que permite redibujar el ecograma, detectar de nuevo el fondo o identificar vegetación, peces o capas en suspensión después del levantamiento.
+
+Para recalcular la detección propia sobre un datagrama ya grabado (también los anteriores al 16/12/2026): `python tools/redetect_datagram.py datagrama.csv --use-own`. Genera `datagrama_own.csv` con las columnas de detección rellenas y `depth_m` calculada con `bottom_mm`.

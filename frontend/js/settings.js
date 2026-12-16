@@ -130,7 +130,183 @@
     $("cur-waterline-z").textContent = `${wl} m`;
     $("in-waterline-z").value = c.waterline_sonar_z_m;
     $("in-apply-saved").checked = c.apply_saved_on_connect !== false;
+    loadDynTuning(c);
   }
+
+  /* ── acquisition control: default / dynamic ────────── */
+  const DYN_DRIVEN = ['.btn-set[data-set="gain_setting"]', '.btn-set[data-set="range"]',
+    '.btn-set[data-set="ping_interval"]', "#btn-auto-on", "#btn-auto-off", "#btn-all-auto"];
+  let ctrlMode = null;
+
+  function lockManualControls(dynamic) {
+    document.querySelectorAll(DYN_DRIVEN.join(",")).forEach((b) => {
+      b.disabled = dynamic;
+      b.title = dynamic ? "Driven by dynamic control — switch to Default mode to set it" : "";
+    });
+    $("btn-ctrl-default").classList.toggle("active", !dynamic);
+    $("btn-ctrl-dynamic").classList.toggle("active", dynamic);
+  }
+
+  const f1 = (v) => (v == null ? "—" : (+v).toFixed(1));
+  function showControl(c) {
+    if (!c) return;
+    App.control = c;
+    const dyn = c.mode === "dynamic";
+    if (c.mode !== ctrlMode) { lockManualControls(dyn); ctrlMode = c.mode; }
+    const cc = $("cur-ctrl");
+    cc.textContent = !c.connected ? "—" : `${dyn ? "DYN" : "DEF"} · ${c.track || "—"}`;
+    cc.className = "badge " + (!c.connected ? "off" : (c.track === "LOCK" ? "on" : "warn"));
+    const d = c.dynamic;
+    const link = c.link || {};
+    const linkTxt = `link: ${link.dropped ?? 0} dropped, ${link.checksum_errors ?? 0} CRC errors, ` +
+      `${link.buffered ?? 0} late, ${link.stalls ?? 0} stalls (max ${link.max_gap_ms ?? 0} ms), ` +
+      `${link.stream_restarts ?? 0} stream restarts, ${link.reconnects ?? 0} reconnects, ` +
+      `${link.proc_ms ?? "—"} ms/ping`;
+    showSliderValues(dyn ? d : null);
+    if (dyn && d && d.state) {
+      const w = d.applied_window || [];
+      const ev = (d.events || []).slice(-1)[0];
+      $("dyn-status").textContent =
+        `${d.state}${d.search_level != null ? " (step " + d.search_level + ")" : ""}` +
+        ` · bottom ${c.bottom_m != null ? c.bottom_m.toFixed(2) + " m" : "—"}` +
+        ` · window ${f1(w[0])}–${f1(w[1])} m · gain ${d.gain}` +
+        ` · ${d.interval_ms} ms → ${f1(d.rate_hz)} Hz (max ${f1(d.f_max_hz)} Hz)` +
+        ` · ${linkTxt}` + (ev ? ` · last event: ${ev.text}` : "");
+    } else {
+      $("dyn-status").textContent = c.connected
+        ? `Default control · own bottom ${c.bottom_m != null ? c.bottom_m.toFixed(2) + " m" : "—"}` +
+          ` (${c.track}) · ${linkTxt}`
+        : "Sonar not connected.";
+    }
+  }
+  App.on("control_status", showControl);
+  /* relative sliders of the Acquisition box (dynamic mode) */
+  const ACQ_SLIDERS = [["in-dyn-gain", "dyn_gain_pct"], ["in-dyn-window", "dyn_window_pct"]];
+
+  /* ping rate: Dyn (% of the max for the depth) or Fix (constant Hz) */
+  let rateMode = "dynamic";
+  const rateVals = { dynamic: 100, fixed: 5 };     // slider value kept per mode
+  const rateTxt = () => (rateMode === "fixed"
+    ? `SET ${(+$("in-dyn-rate").value).toFixed(1)}` : `${$("in-dyn-rate").value}%`);
+  function showRateMode() {
+    const fix = rateMode === "fixed";
+    $("btn-rate-dyn").classList.toggle("active", !fix);
+    $("btn-rate-fix").classList.toggle("active", fix);
+    const r = $("in-dyn-rate");
+    if (fix) { r.min = 1; r.max = Math.max(2, +(App.config?.dyn_rate_cap_hz ?? 15)); r.step = 0.5; }
+    else { r.min = 0; r.max = 100; r.step = 5; }
+    r.value = rateVals[rateMode];
+    showSliderValues(App.control?.mode === "dynamic" ? App.control.dynamic : null);
+  }
+  async function setRateMode(mode) {
+    rateMode = mode;
+    showRateMode();
+    await App.api("/api/config", "POST", { dyn_rate_mode: mode });
+  }
+  $("btn-rate-dyn").onclick = () => setRateMode("dynamic");
+  $("btn-rate-fix").onclick = () => setRateMode("fixed");
+  $("in-dyn-rate").oninput = (e) => {
+    rateVals[rateMode] = +e.target.value;
+    showSliderValues(App.control?.mode === "dynamic" ? App.control.dynamic : null);
+  };
+  $("in-dyn-rate").onchange = (e) => App.api("/api/config", "POST", rateMode === "fixed"
+    ? { dyn_rate_fixed_hz: +e.target.value } : { dyn_rate_pct: parseInt(e.target.value, 10) });
+  function showSliderValues(d) {
+    const v = (id) => $(id).value;
+    if (!d || !d.state) {                     /* default mode / no data yet: just the % */
+      $("cur-dyn-rate").textContent = rateTxt();
+      $("cur-dyn-rate").classList.remove("lim");
+      $("cur-dyn-gain").textContent = `${v("in-dyn-gain")}%`;
+      $("cur-dyn-window").textContent = `${v("in-dyn-window")}%`;
+      return;
+    }
+    const lim = rateMode === "fixed" && d.rate_limited;
+    $("cur-dyn-rate").textContent = `${rateTxt()} · ${f1(d.rate_hz)} Hz · MAX ${f1(d.f_max_hz)}${lim ? " · LIM" : ""}`;
+    $("cur-dyn-rate").classList.toggle("lim", lim);
+    $("cur-dyn-rate").title = `target ${f1(d.f_target_hz)} Hz · measured ${f1(d.rate_hz)} Hz · ` +
+      `MAX = fastest safe rate at this depth (${f1(d.f_max_hz)} Hz)` +
+      (lim ? " · LIM: the fixed rate is above MAX here, so it is lowered to MAX" : "");
+    const pk = d.peak == null ? "—" : (d.peak >= 255 ? "CLIP" : Math.round(d.peak));
+    $("cur-dyn-gain").textContent = `${v("in-dyn-gain")}% · PK ${pk} · TGT ${d.gain_target ?? "—"}`;
+    $("cur-dyn-gain").title = `PK = median bottom-echo peak of the last pings (${pk}) · TGT = target ` +
+      `(${d.gain_target ?? "—"} counts, 255 = clipped) · receiver gain step ${d.gain}`;
+    if (d.window_mode === "column") {
+      const w = d.applied_window || [];
+      $("cur-dyn-window").textContent = `column · ${f1(w[0])}–${f1(w[1])} m`;
+      $("cur-dyn-window").title = "Record mode Column: the window spans the whole water column";
+      return;
+    }
+    $("cur-dyn-window").textContent = `${v("in-dyn-window")}% · ${f1(d.window_len_m)} m · MIN ${f1(d.min_window_m)}`;
+    $("cur-dyn-window").title = `current scan window ${f1(d.window_len_m)} m · MIN = narrowest window allowed (${f1(d.min_window_m)} m)`;
+  }
+  ACQ_SLIDERS.forEach(([id, key]) => {
+    $(id).oninput = () => showSliderValues(App.control?.mode === "dynamic" ? App.control.dynamic : null);
+    $(id).onchange = (e) => App.api("/api/config", "POST", { [key]: parseInt(e.target.value, 10) });
+  });
+  /* record mode: narrow bottom window or whole water column */
+  function showRecMode(mode) {
+    const col = mode === "column";
+    $("btn-rec-bottom").classList.toggle("active", !col);
+    $("btn-rec-column").classList.toggle("active", col);
+    $("in-dyn-window").disabled = col;
+  }
+  async function setRecMode(mode) {
+    showRecMode(mode);
+    await App.api("/api/config", "POST", { dyn_window_mode: mode });
+    App.log(mode === "column" ? "Dynamic record mode: whole water column."
+                              : "Dynamic record mode: window around the bottom.");
+  }
+  $("btn-rec-bottom").onclick = () => setRecMode("bottom");
+  $("btn-rec-column").onclick = () => setRecMode("column");
+
+  let slidersInit = false;
+  App.on("_status_applied", (st) => {
+    if (!slidersInit && st.config) {
+      slidersInit = true;
+      ACQ_SLIDERS.forEach(([id, key]) => { if (st.config[key] != null) $(id).value = st.config[key]; });
+      rateMode = st.config.dyn_rate_mode === "fixed" ? "fixed" : "dynamic";
+      if (st.config.dyn_rate_pct != null) rateVals.dynamic = st.config.dyn_rate_pct;
+      if (st.config.dyn_rate_fixed_hz != null) rateVals.fixed = st.config.dyn_rate_fixed_hz;
+      showRateMode();
+      showRecMode(st.config.dyn_window_mode || "bottom");
+    }
+    showControl(st.control);
+  });
+
+  async function setMode(mode) {
+    sMsg(`Switching to ${mode} control…`);
+    const res = await App.api("/api/control", "POST", { mode });
+    if (res.ok) {
+      showControl(res.control);
+      sMsg(mode === "dynamic"
+        ? "Dynamic control ON: window, gain and ping rate follow our bottom tracking."
+        : "Default control: sonar settings handed back (auto mode or saved manual settings).");
+    } else sMsg(res.error || "mode change failed", false);
+  }
+  $("btn-ctrl-default").onclick = () => setMode("default");
+  $("btn-ctrl-dynamic").onclick = () => setMode("dynamic");
+
+  const DYN_FIELDS = [
+    ["in-dyn-above", "dyn_above_min_m"], ["in-dyn-below", "dyn_below_min_m"],
+    ["in-dyn-minwin", "dyn_min_window_m"], ["in-dyn-maxrange", "dyn_max_range_m"],
+    ["in-dyn-cap", "dyn_rate_cap_hz"],
+    ["in-dyn-minint", "dyn_min_interval_ms"], ["in-det-frac", "det_edge_frac"],
+  ];
+  function loadDynTuning(c) {
+    DYN_FIELDS.forEach(([id, key]) => { if (c[key] != null) $(id).value = c[key]; });
+    $("in-det-method").value = c.det_method || "onset";
+    $("in-det-frac").disabled = $("in-det-method").value !== "threshold";
+  }
+  $("in-det-method").onchange = (e) => { $("in-det-frac").disabled = e.target.value !== "threshold"; };
+  $("btn-dyn-save").onclick = async () => {
+    const body = { det_method: $("in-det-method").value };
+    DYN_FIELDS.forEach(([id, key]) => {
+      const v = parseFloat($(id).value);
+      if (!Number.isNaN(v)) body[key] = v;
+    });
+    await App.api("/api/config", "POST", body);
+    sMsg("Dynamic control tuning saved (applies from the next ping).");
+  };
   $("btn-lever").onclick = async () => {
     await App.api("/api/config", "POST", {
       lever_x_m: parseFloat($("in-lever-x").value) || 0,

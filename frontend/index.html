@@ -5,46 +5,98 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SonarViewer — Ping1D</title>
 <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css">
-<link rel="stylesheet" href="/static/css/app.css?v=20261127a">
+<link rel="stylesheet" href="/static/css/app.css?v=20261219h">
 </head>
 <body>
 
 <header id="topbar">
   <span id="brand">SonarViewer <small>Ping1D</small></span>
 
-  <div class="tb-group">
-    <span class="tb-label">SONAR</span>
-    <select id="port-select" title="Serial port"></select>
-    <button id="btn-ports" class="mini" title="Refresh port list">&#8635;</button>
-    <select id="baud-select" title="Baud rate">
-      <option value="115200" selected>115200</option>
-      <option value="9600">9600</option>
-      <option value="57600">57600</option>
-      <option value="230400">230400</option>
-    </select>
-    <button id="btn-connect" class="primary">Connect</button>
-    <span id="conn-state" class="badge off">off</span>
+  <div class="tb-group two">
+    <div class="tb-row">
+      <span class="tb-label">Sonar</span>
+      <span id="conn-state" class="badge off">off</span>
+      <span class="spacer"></span>
+      <button id="btn-connect" class="primary mini">Connect</button>
+    </div>
+    <div class="tb-row">
+      <select id="port-select" title="Serial port"></select>
+      <button id="btn-ports" class="mini" title="Refresh port list">&#8635;</button>
+      <select id="baud-select" title="Baud rate">
+        <option value="115200" selected>115200</option>
+        <option value="9600">9600</option>
+        <option value="57600">57600</option>
+        <option value="230400">230400</option>
+      </select>
+    </div>
   </div>
 
-  <div class="tb-group">
-    <span class="tb-label">NAVIGATION / SENSORS</span>
-    <span id="nav-state" class="badge off">nav —</span>
-    <select id="nav-mode" title="Navigation source">
-      <option value="sim">Simulated</option>
-      <option value="real">Real input</option>
-    </select>
-    <button id="btn-nav-settings" class="mini" title="Navigation &amp; sensor settings">&#9881; Settings</button>
+  <div class="tb-group two">
+    <div class="tb-row">
+      <span class="tb-label">Navigation</span>
+      <span id="nav-state" class="badge off">nav —</span>
+    </div>
+    <div class="tb-row">
+      <select id="nav-mode" title="Navigation source">
+        <option value="sim">Simulated</option>
+        <option value="real">Real input</option>
+      </select>
+      <button id="btn-nav-settings" class="mini" title="Navigation &amp; sensor settings">&#9881; Settings</button>
+    </div>
+  </div>
+
+  <div class="tb-group two tb-acq">
+    <div class="tb-row">
+      <span class="tb-label">Acquisition</span>
+      <span class="segbtn" title="Default: the Ping2 runs its own settings · Dynamic: SonarViewer drives window, gain and ping rate from its own bottom tracking">
+        <button id="btn-ctrl-default" class="mini">Default</button>
+        <button id="btn-ctrl-dynamic" class="mini">Dynamic</button>
+      </span>
+      <span id="cur-ctrl" class="badge off" title="Control mode · bottom tracker state">—</span>
+      <span class="tb-sub" style="margin-left:6px">Record</span>
+      <span class="segbtn" title="What the dynamic mode logs in profile_data. Bottom: narrow window around the bottom (Window slider, best resolution). Column: from the transducer to below the bottom (whole water column; the Window slider is off). Independent of the echogram view buttons.">
+        <button id="btn-rec-bottom" class="mini">Bottom</button>
+        <button id="btn-rec-column" class="mini">Column</button>
+      </span>
+      <span class="spacer"></span>
+      <button class="mini" id="btn-sonar-settings" title="Sonar settings &amp; dynamic control tuning">&#9881; Sonar</button>
+    </div>
+    <div class="tb-row acq-sliders">
+      <span class="acq-unit">
+        <span class="tb-sub">Ping rate</span>
+        <span class="segbtn seg-xs" title="Dyn: the rate follows the depth (slider in %: 0 % = 1 Hz, 100 % = fastest safe rate), fewer pings in shallow-to-deep changes, less noise. Fix: constant rate in Hz for even point spacing, automatically lowered only where the depth does not allow it (never above MAX).">
+          <button id="btn-rate-dyn" class="mini">Dyn</button>
+          <button id="btn-rate-fix" class="mini">Fix</button>
+        </span>
+        <input type="range" id="in-dyn-rate" class="acq-range" min="0" max="100" step="5" value="100"
+               title="Ping rate. Shows the measured rate and MAX, the fastest safe rate at this depth.">
+        <span id="cur-dyn-rate" class="tb-val">—</span>
+      </span>
+      <span class="acq-unit" title="Receiver gain (dynamic): target strength of the bottom echo, kept at any depth by the gain loop. 0 % = faint echoes · 100 % = as strong as possible without clipping. PK = current echo peak, TGT = target (0-255 counts).">
+        <span class="tb-sub">Gain</span>
+        <input type="range" id="in-dyn-gain" class="acq-range" min="0" max="100" step="5" value="50">
+        <span id="cur-dyn-gain" class="tb-val">—</span>
+      </span>
+      <span class="acq-unit" title="Scan window width (dynamic): margin above and below the bottom as a share of the depth. 0 % = 2 % (narrowest, most resolution) · 50 % = 8 % · 100 % = 35 %. Shows the current window length and MIN, the narrowest window allowed.">
+        <span class="tb-sub">Window</span>
+        <input type="range" id="in-dyn-window" class="acq-range" min="0" max="100" step="5" value="50">
+        <span id="cur-dyn-window" class="tb-val">—</span>
+      </span>
+    </div>
   </div>
 
   <span class="spacer"></span>
 
-  <div class="tb-group">
-    <span class="tb-label">DATA</span>
-    <span id="rec-info" class="rec-info"></span>
-    <button id="btn-record" class="mini">&#9679; Record</button>
-    <button class="mini" id="btn-logcfg" title="Data logging">Logging</button>
-    <button class="mini" id="btn-datacfg" title="Datagrams &amp; export">Data</button>
-    <button class="mini" id="btn-sonar-settings" title="Sonar settings">&#9881; Sonar</button>
+  <div class="tb-group two">
+    <div class="tb-row">
+      <span class="tb-label">Data</span>
+      <button id="btn-record" class="mini">&#9679; Record</button>
+    </div>
+    <div class="tb-row">
+      <button class="mini" id="btn-logcfg" title="Data logging">Logging</button>
+      <button class="mini" id="btn-datacfg" title="Datagrams &amp; export">Data</button>
+      <span id="rec-info" class="rec-info"></span>
+    </div>
   </div>
 </header>
 
@@ -59,9 +111,13 @@
         <label class="chk" title="Horizontal resolution (pixels per ping)">Time
           <input type="range" id="wf-resx" class="wf-res" min="0.25" max="8" step="0.25" value="2">
           <button class="mini" id="btn-fit-time" title="Fit all pings in view">Fit</button></label>
-        <label class="chk" title="Vertical resolution (pixels per metre of depth)">Depth
-          <input type="range" id="wf-resy" class="wf-res" min="10" max="120" step="5" value="35">
-          <button class="mini" id="btn-fit-depth" title="Fit depth to current measurement">Fit</button></label>
+        <span class="segbtn" title="Column: whole water column, fitted to the deepest scan · Bottom: follow the detected bottom">
+          <button class="mini" id="btn-view-column">Column</button>
+          <button class="mini" id="btn-view-bottom">Bottom</button>
+        </span>
+        <label class="chk" id="wf-zoom-lbl" title="Bottom view: vertical range shown around the bottom, as % of the depth (smaller = more resolution)">Range
+          <input type="range" id="wf-zoom" class="wf-res" min="3" max="100" step="1" value="25">
+          <span id="wf-zoom-val" class="tb-val">25%</span></label>
         <label class="chk">Time
           <select id="wf-timemode" title="Time axis labels">
             <option value="elapsed">elapsed</option>
@@ -75,8 +131,6 @@
         <span id="wf-pb-name" class="pb-name">Playback</span>
         <label class="chk">Scroll
           <input type="range" id="wf-xpan" min="0" max="1000" step="1" value="0"></label>
-        <label class="chk">Depth
-          <input type="range" id="wf-ypan" min="0" max="1000" step="1" value="0"></label>
         <span id="wf-pb-info" class="pb-info"></span>
         <span class="spacer"></span>
         <button class="mini" id="btn-pb-exit" title="Return to live echogram">Exit playback</button>
@@ -103,7 +157,7 @@
         <label class="chk"><input type="checkbox" id="gc-showpts"> Soundings</label>
         <label class="chk"><input type="checkbox" id="gc-showrej"> Rejected</label>
         <span class="spacer"></span>
-        <button class="mini" id="btn-routecfg" title="Waypoint route">Route&nbsp;&#9662;</button>
+        <button class="mini" id="btn-routecfg" title="Mission route">Route&nbsp;&#9662;</button>
         <button class="mini" id="btn-gridcfg" title="Depth grid display">Display&nbsp;&#9662;</button>
         <button class="mini" id="btn-expand-map" title="Expand">&#x2922;</button>
       </div>
@@ -173,13 +227,15 @@
         </div>
 
         <div id="route-cfg" class="mapcfg hidden">
-          <h4>Waypoint route</h4>
-          <p class="muted small">Load a survey-plan CSV (columns:
-            <code>lat,lon,radius(m),speed(kn)</code>; lines starting with # are ignored).</p>
-          <input type="file" id="route-file" accept=".csv,text/csv">
+          <h4>Mission route</h4>
+          <p class="muted small">Load a ControlUSV mission (<code>mission_*.json</code>:
+            survey lines, waypoints, info markers). Legacy CSV plans
+            (<code>lat,lon,radius(m),speed(kn)</code>) are still accepted.</p>
+          <input type="file" id="route-file" accept=".json,application/json,.csv,text/csv">
           <div id="route-info" class="muted small"></div>
           <label class="chk"><input type="checkbox" id="route-show" checked> Show route</label>
           <label class="chk"><input type="checkbox" id="route-circles" checked> Show waypoint radii</label>
+          <label class="chk"><input type="checkbox" id="route-marks" checked> Show info markers</label>
           <div class="row">
             <button id="route-fit" class="mini">Zoom to route</button>
             <button id="route-clear" class="danger mini">Remove route</button>
@@ -280,6 +336,43 @@
   <div id="device-info" class="muted device-info-box">not connected</div>
   <label class="chk toggle"><input type="checkbox" id="in-apply-saved" checked>
     Remember settings &amp; re-apply on connect</label>
+
+  <h3>Acquisition control</h3>
+  <p class="muted small" style="margin:0 0 4px">Mode and ping rate are in the top bar (Acquisition).</p>
+  <div id="dyn-status" class="muted small device-info-box">—</div>
+  <details id="dyn-tuning" class="dyn-tuning">
+    <summary>Dynamic control tuning</summary>
+    <div class="setting">
+      <label>Window margin above / below <small>minimum, m</small></label>
+      <span class="inline">
+        <input type="number" id="in-dyn-above" min="0.2" step="0.1" class="narrow">
+        <input type="number" id="in-dyn-below" min="0.2" step="0.1" class="narrow">
+      </span>
+    </div>
+    <div class="setting">
+      <label>Min window / max range <small>m</small></label>
+      <span class="inline">
+        <input type="number" id="in-dyn-minwin" min="0.5" step="0.5" class="narrow">
+        <input type="number" id="in-dyn-maxrange" min="5" max="100" step="5" class="narrow">
+      </span>
+    </div>
+    <div class="setting">
+      <label>Rate cap / min interval <small>Hz · ms</small></label>
+      <span class="inline">
+        <input type="number" id="in-dyn-cap" min="1" max="50" step="0.5" class="narrow">
+        <input type="number" id="in-dyn-minint" min="20" max="1000" step="5" class="narrow">
+      </span>
+    </div>
+    <div class="setting">
+      <label>Bottom pick <small>onset: 20–80 % edge extrapolated to noise</small></label>
+      <select id="in-det-method">
+        <option value="onset">Onset</option>
+        <option value="threshold">Threshold</option>
+      </select>
+      <input type="number" id="in-det-frac" min="0.1" max="0.9" step="0.05" class="narrow" title="Threshold level (fraction of peak)">
+    </div>
+    <div class="actions-row"><button id="btn-dyn-save" class="primary">Save tuning</button></div>
+  </details>
 
   <h3>Acoustics</h3>
   <div class="setting">
@@ -511,10 +604,10 @@ Y- ──●── Y+           lever Z (body)    │ (rotated to NED → dD)
 </div>
 
 <script src="/static/vendor/leaflet/leaflet.js"></script>
-<script src="/static/js/app.js?v=20261127a"></script>
-<script src="/static/js/panel.js?v=20261127a"></script>
-<script src="/static/js/waterfall.js?v=20261127a"></script>
-<script src="/static/js/settings.js?v=20261127a"></script>
-<script src="/static/js/map.js?v=20261127a"></script>
+<script src="/static/js/app.js?v=20261219h"></script>
+<script src="/static/js/panel.js?v=20261219h"></script>
+<script src="/static/js/waterfall.js?v=20261219h"></script>
+<script src="/static/js/settings.js?v=20261219h"></script>
+<script src="/static/js/map.js?v=20261219h"></script>
 </body>
 </html>

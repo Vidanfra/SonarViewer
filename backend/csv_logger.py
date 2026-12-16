@@ -20,6 +20,12 @@ COLUMNS = [
     "distance_mm", "depth_m", "confidence_pct", "transmit_duration_us",
     "scan_start_mm", "scan_length_mm", "gain_setting",
     "sound_speed_mms", "ping_interval_ms",
+    # Acquisition control and our own bottom detection (logged in both modes;
+    # depth_m comes from distance_mm when depth_source = sensor, from
+    # bottom_mm when depth_source = own)
+    "ctrl_mode", "depth_source",
+    "bottom_mm", "bottom_conf_pct", "bottom_accepted", "bottom_peak", "bottom_sat_n",
+    "track_state",
     # CRP navigation state (EKF), interpolated to the ping time
     "utc_state",
     "crp_lat", "crp_lon",
@@ -167,8 +173,9 @@ class CsvLogger:
         with self._lock:
             return {"active": self.active, "file": self.file, "rows": self.rows}
 
-    def write(self, ping: dict, nav: dict | None, depth_m: float,
-              gap_s, valid: bool, reason: str | None, lever: dict | None = None):
+    def write(self, ping: dict, nav: dict | None, depth_m: float | None,
+              gap_s, valid: bool, reason: str | None, lever: dict | None = None,
+              depth_source: str = "sensor"):
         with self._lock:
             if not self.active or self._writer is None:
                 return
@@ -177,7 +184,8 @@ class CsvLogger:
             values = {
                 "utc_ping": _iso(ping.get("t")), "utc_nav": _iso(n.get("t")),
                 "ping_number": ping.get("ping_number"),
-                "distance_mm": ping.get("distance"), "depth_m": _fmt(round(depth_m, 3)),
+                "distance_mm": ping.get("distance"),
+                "depth_m": _fmt(round(depth_m, 3)) if depth_m is not None else "",
                 "confidence_pct": ping.get("confidence"),
                 "transmit_duration_us": ping.get("transmit_duration"),
                 "scan_start_mm": ping.get("scan_start"),
@@ -185,6 +193,14 @@ class CsvLogger:
                 "gain_setting": ping.get("gain_setting"),
                 "sound_speed_mms": ping.get("sound_speed_mms"),
                 "ping_interval_ms": ping.get("ping_interval_ms"),
+                "ctrl_mode": ping.get("ctrl_mode") or "default",
+                "depth_source": depth_source,
+                "bottom_mm": "" if ping.get("bottom_mm") is None else ping.get("bottom_mm"),
+                "bottom_conf_pct": ping.get("bottom_conf", ""),
+                "bottom_accepted": int(bool(ping.get("bottom_accepted"))),
+                "bottom_peak": ping.get("bottom_peak", ""),
+                "bottom_sat_n": ping.get("bottom_sat", ""),
+                "track_state": ping.get("track") or "",
                 "crp_lat": _fmt(n.get("lat"), 8), "crp_lon": _fmt(n.get("lon"), 8),
                 "heading_deg": _fmt(n.get("heading"), 2), "course_deg": _fmt(n.get("course"), 2),
                 "utc_state": _iso(_num(n.get("state_timestamp"))),
@@ -258,12 +274,18 @@ def load_datagram(path: Path, max_points: int = 20000) -> dict:
                     lon = r.get("sonar_lon") or r.get("crp_lon") or r.get("lon")
                     if not lat or not lon:
                         continue
-                    depth = float(r.get("depth_m") or 0.0)
-                    # slant range (transducer -> seabed) for the beam footprint;
-                    # older files without distance_mm fall back to depth
-                    dist_mm = r.get("distance_mm")
+                    if not r.get("depth_m"):
+                        continue                    # no bottom in this ping
+                    depth = float(r["depth_m"])
+                    # slant range (transducer -> seabed) for the beam footprint:
+                    # the range that produced depth_m (own detection in dynamic
+                    # mode); older files without distance_mm fall back to depth
+                    dist_mm = (r.get("bottom_mm") if r.get("depth_source") == "own"
+                               else r.get("distance_mm"))
                     rng = float(dist_mm) / 1000.0 if dist_mm not in (None, "") else depth
-                    conf = int(float(r.get("confidence_pct") or 0))
+                    # confidence of the range that produced depth_m
+                    conf = int(float((r.get("bottom_conf_pct") if r.get("depth_source") == "own"
+                                      else r.get("confidence_pct")) or 0))
                     valid = str(r.get("valid")).strip() in ("1", "True", "true")
                     if valid:
                         valid_n += 1
@@ -330,7 +352,10 @@ def load_echogram(path: Path, max_pings: int = 200000) -> dict:
                     "scan_start": int(float(r.get("scan_start_mm") or 0)),
                     "scan_length": int(float(r.get("scan_length_mm") or 0)),
                     "distance": int(float(r.get("distance_mm") or 0)),
+                    "bottom": int(float(r["bottom_mm"])) if r.get("bottom_mm") else None,
+                    "depth_source": r.get("depth_source") or "sensor",
                     "confidence": int(float(r.get("confidence_pct") or 0)),
+                    "bottom_conf": int(float(r.get("bottom_conf_pct") or 0)),
                     "lat": latf, "lon": lonf,
                     "valid": str(r.get("valid")).strip() in ("1", "True", "true"),
                     "profile": prof,

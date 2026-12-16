@@ -33,6 +33,7 @@
   const rejected = L.layerGroup();
   const routeLayer = L.layerGroup();
   const routeCircles = L.layerGroup();
+  const routeMarks = L.layerGroup();      // ControlUSV info markers
   const datagramLayer = L.layerGroup();
   let gridOverlay = null;
   let gridVisible = true;
@@ -442,7 +443,63 @@
     App.log("Depth grid cleared.");
   };
 
-  /* ── waypoint route CSV ────────────────────────────── */
+  /* ── mission route (ControlUSV JSON, legacy CSV) ───────── */
+  const esc = (t) => String(t ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const okLL = (o) => o && isFinite(o.lat) && isFinite(o.lon);
+
+  /* ControlUSV "controlusv-route" v1: the flattened `waypoints` list is the
+     sequence the boat follows (survey lines expanded into Start/End pairs
+     tagged with line_id); missionItems keep the survey polygons and lines;
+     infoMarkers are user marks (rocks, bar checks…). */
+  function parseRouteJson(j) {
+    if (!j || !Array.isArray(j.missionItems) && !Array.isArray(j.waypoints))
+      throw new Error("not a ControlUSV route (no missionItems / waypoints)");
+    const items = Array.isArray(j.missionItems) ? j.missionItems : [];
+    let wps = (Array.isArray(j.waypoints) ? j.waypoints : []).filter(okLL).map((w) => ({
+      lat: +w.lat, lon: +w.lon, radius: +w.radius || 0, speed: w.speed ?? null,
+      name: w.name || "", lineId: w.line_id || null, lineName: w.line_name || null,
+      dir: w.line_direction || null, survey: w.survey_name || null,
+    }));
+    if (!wps.length) {
+      /* older files without the flattened list: expand the mission items */
+      for (const it of items) {
+        if (it.type === "survey") {
+          for (const ln of it.lines || []) {
+            if (!okLL(ln.start) || !okLL(ln.end)) continue;
+            const common = { radius: +it.radius || 0, speed: it.speed ?? null, lineId: ln.id,
+                             lineName: ln.name, dir: ln.direction, survey: it.name };
+            wps.push({ ...common, lat: ln.start.lat, lon: ln.start.lon, name: `${ln.name} Start` });
+            wps.push({ ...common, lat: ln.end.lat, lon: ln.end.lon, name: `${ln.name} End` });
+          }
+        } else if (okLL(it)) {
+          wps.push({ lat: +it.lat, lon: +it.lon, radius: +it.radius || 0, speed: it.speed ?? null,
+                     name: it.name || it.type });
+        }
+      }
+    }
+    const typeOf = {};
+    for (const it of items) if (it.name) typeOf[it.name] = it.type;
+    wps.forEach((w) => { w.type = w.lineId ? "line" : (typeOf[w.name] || "waypoint"); });
+
+    /* survey lines = consecutive Start/End waypoints of the same line */
+    const lines = [];
+    for (let i = 0; i + 1 < wps.length; i++) {
+      const a = wps[i], b = wps[i + 1];
+      if (a.lineId && a.lineId === b.lineId) {
+        lines.push({ a, b, name: a.lineName, dir: a.dir, survey: a.survey,
+                     length: map.distance([a.lat, a.lon], [b.lat, b.lon]) });
+        i++;
+      }
+    }
+    const polygons = items.filter((it) => it.type === "survey" && Array.isArray(it.polygon))
+      .map((it) => ({ name: it.name, pts: it.polygon.filter(okLL).map((q) => [q.lat, q.lon]),
+                      spacing: it.lineSpacing, angle: it.lineAngle }))
+      .filter((pg) => pg.pts.length >= 3);
+    const markers = (Array.isArray(j.infoMarkers) ? j.infoMarkers : []).filter(okLL);
+    return { wps, lines, polygons, markers, settings: j.settings || {}, savedAt: j.savedAt };
+  }
+
+  /* legacy plan CSV: lat,lon,radius(m),speed(kn) */
   function parseRouteCsv(text) {
     const wps = [];
     for (const raw of text.split(/\r?\n/)) {
@@ -451,52 +508,101 @@
       const p = line.split(",").map(s => s.trim());
       const lat = parseFloat(p[0]), lon = parseFloat(p[1]);
       if (!isFinite(lat) || !isFinite(lon)) continue;
-      wps.push({ lat, lon, radius: parseFloat(p[2]) || 0, speed: parseFloat(p[3]) || null });
+      wps.push({ lat, lon, radius: parseFloat(p[2]) || 0, speed: parseFloat(p[3]) || null,
+                 name: `WP ${wps.length + 1}`, type: "waypoint" });
     }
-    return wps;
+    return { wps, lines: [], polygons: [], markers: [], settings: {} };
   }
 
-  function drawRoute(wps) {
-    routeLayer.clearLayers(); routeCircles.clearLayers();
-    if (!wps.length) return;
-    const latlngs = wps.map(w => [w.lat, w.lon]);
-    L.polyline(latlngs, { color: "#ff5aa9", weight: 2, dashArray: "6 4", opacity: 0.9 })
-      .addTo(routeLayer);
+  function drawRoute(r) {
+    routeLayer.clearLayers(); routeCircles.clearLayers(); routeMarks.clearLayers();
+    const { wps, lines, polygons, markers } = r;
+    for (const pg of polygons) {
+      L.polygon(pg.pts, { color: "#ffb347", weight: 1, opacity: 0.7, fillOpacity: 0.04,
+                          dashArray: "2 4", interactive: false }).addTo(routeLayer);
+    }
+    if (wps.length) {
+      /* full navigation sequence (transits included), thin dashed */
+      L.polyline(wps.map((w) => [w.lat, w.lon]), { color: "#c9a227", weight: 1.5,
+        dashArray: "6 4", opacity: 0.8 }).addTo(routeLayer);
+    }
+    for (const ln of lines) {          /* survey lines, solid */
+      L.polyline([[ln.a.lat, ln.a.lon], [ln.b.lat, ln.b.lon]], { color: "#c9a227", weight: 3, opacity: 0.95 })
+        .bindTooltip(`${esc(ln.name)}${ln.survey ? " · " + esc(ln.survey) : ""} · ${ln.length.toFixed(0)} m`)
+        .addTo(routeLayer);
+    }
     wps.forEach((w, i) => {
-      L.circleMarker([w.lat, w.lon], { radius: 4, color: "#ff5aa9", weight: 1.5,
-        fillColor: "#ff9ccd", fillOpacity: 0.9 })
-        .bindTooltip(`WP ${i + 1}${w.speed ? " · " + w.speed + " kn" : ""}`)
+      const special = w.type === "mission_start" ? "#3fb950" : (w.type === "mission_end" ? "#f85149" : null);
+      L.circleMarker([w.lat, w.lon], {
+        radius: special ? 6 : (w.type === "line" ? 3 : 5), weight: 1.5,
+        color: special || "#c9a227", fillColor: special || (w.type === "line" ? "#e6cf6e" : "#ffffff"),
+        fillOpacity: 0.95,
+      }).bindTooltip(`${i + 1}. ${esc(w.name || "WP")}${w.speed != null ? " · " + w.speed + " kn" : ""}` +
+                     `${w.radius ? " · r " + w.radius + " m" : ""}`)
         .addTo(routeLayer);
       if (w.radius > 0) {
-        L.circle([w.lat, w.lon], { radius: w.radius, color: "#ff5aa9", weight: 1,
-          fill: false, opacity: 0.5, dashArray: "3 3" }).addTo(routeCircles);
+        L.circle([w.lat, w.lon], { radius: w.radius, color: special || "#c9a227", weight: 1,
+          fill: false, opacity: 0.5, dashArray: "3 3", interactive: false }).addTo(routeCircles);
       }
     });
+    for (const m of markers) {         /* info marks: rocks, bar checks… */
+      const col = /^#[0-9a-f]{3,8}$/i.test(m.color || "") ? m.color : "#3dabff";
+      L.circle([m.lat, m.lon], { radius: Math.max(0.5, (+m.diameter || 4) / 2), color: col, weight: 2,
+        fillColor: col, fillOpacity: 0.25 }).addTo(routeMarks);
+      L.circleMarker([m.lat, m.lon], { radius: 3, color: col, weight: 1, fillColor: col, fillOpacity: 1 })
+        .bindTooltip(esc(m.name || "marker"), { permanent: true, direction: "right", className: "route-mark-label" })
+        .addTo(routeMarks);
+    }
     if ($("route-show").checked) routeLayer.addTo(map);
     if ($("route-circles").checked) routeCircles.addTo(map);
+    if ($("route-marks").checked) routeMarks.addTo(map);
+  }
+
+  function routeBounds() {
+    const b = L.latLngBounds([]);
+    [routeLayer, routeMarks].forEach((g) => g.eachLayer((l) => {
+      if (l.getBounds) b.extend(l.getBounds()); else if (l.getLatLng) b.extend(l.getLatLng());
+    }));
+    return b;
   }
 
   $("route-file").onchange = (e) => {
     const f = e.target.files[0];
     if (!f) return;
-    const r = new FileReader();
-    r.onload = () => {
-      const wps = parseRouteCsv(r.result);
-      drawRoute(wps);
-      $("route-info").textContent = `${f.name}: ${wps.length} waypoints`;
-      try { map.fitBounds(routeLayer.getBounds(), { maxZoom: 17, padding: [30, 30] }); } catch (e) {}
-      App.log(`Loaded route "${f.name}" — ${wps.length} waypoints.`);
+    const rd = new FileReader();
+    rd.onload = () => {
+      let route;
+      try {
+        const text = String(rd.result).replace(/^\uFEFF/, "");
+        route = /^\s*[{[]/.test(text) ? parseRouteJson(JSON.parse(text)) : parseRouteCsv(text);
+      } catch (err) {
+        $("route-info").textContent = `${f.name}: ${err.message}`;
+        App.log(`Route "${f.name}" not loaded: ${err.message}`, true);
+        return;
+      }
+      drawRoute(route);
+      const km = route.lines.reduce((s, l) => s + l.length, 0) / 1000;
+      const surveys = new Set(route.lines.map((l) => l.survey).filter(Boolean)).size;
+      const parts = [`${route.wps.length} waypoints`];
+      if (route.lines.length) parts.push(`${route.lines.length} survey lines in ${surveys || 1} survey(s), ${km.toFixed(2)} km`);
+      if (route.markers.length) parts.push(`${route.markers.length} info markers`);
+      if (route.settings.cruiseSpeedKn) parts.push(`cruise ${route.settings.cruiseSpeedKn} kn`);
+      $("route-info").textContent = `${f.name}: ${parts.join(" · ")}`;
+      try { map.fitBounds(routeBounds(), { maxZoom: 17, padding: [30, 30] }); } catch (err) {}
+      App.log(`Loaded route "${f.name}" — ${parts.join(", ")}.`);
     };
-    r.readAsText(f);
+    rd.readAsText(f);
   };
   $("route-show").onchange = (e) =>
     e.target.checked ? routeLayer.addTo(map) : map.removeLayer(routeLayer);
   $("route-circles").onchange = (e) =>
     e.target.checked ? routeCircles.addTo(map) : map.removeLayer(routeCircles);
-  $("route-fit").onclick = () => { try { map.fitBounds(routeLayer.getBounds(), { padding: [30, 30] }); } catch (e) {} };
+  $("route-marks").onchange = (e) =>
+    e.target.checked ? routeMarks.addTo(map) : map.removeLayer(routeMarks);
+  $("route-fit").onclick = () => { try { map.fitBounds(routeBounds(), { padding: [30, 30] }); } catch (e) {} };
   $("route-clear").onclick = () => {
-    routeLayer.clearLayers(); routeCircles.clearLayers();
-    map.removeLayer(routeLayer); map.removeLayer(routeCircles);
+    routeLayer.clearLayers(); routeCircles.clearLayers(); routeMarks.clearLayers();
+    map.removeLayer(routeLayer); map.removeLayer(routeCircles); map.removeLayer(routeMarks);
     $("route-info").textContent = ""; $("route-file").value = "";
   };
 
