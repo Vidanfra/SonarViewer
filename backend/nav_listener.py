@@ -183,11 +183,11 @@ class _Source(threading.Thread):
     def __init__(self, state: NavState):
         super().__init__(daemon=True)
         self.state = state
-        self._stop = threading.Event()
+        self._stop_ev = threading.Event()
         self._sock = None
 
     def stop(self):
-        self._stop.set()
+        self._stop_ev.set()
         try:
             if self._sock:
                 self._sock.close()
@@ -214,7 +214,7 @@ class UdpSource(_Source):
             return
         s.settimeout(0.5)
         self.state.error = ""
-        while not self._stop.is_set():
+        while not self._stop_ev.is_set():
             try:
                 data, _ = s.recvfrom(65535)
             except socket.timeout:
@@ -241,7 +241,7 @@ class TcpSource(_Source):
         self.port = int(port)
 
     def run(self):
-        while not self._stop.is_set():
+        while not self._stop_ev.is_set():
             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             s.settimeout(3.0)
             self._sock = s
@@ -250,13 +250,13 @@ class TcpSource(_Source):
             except OSError as e:
                 self.state.error = f"TCP connect failed -> {self.host}:{self.port} - {e}"
                 self.state.emit({"type": "status", "nav": self.state.stats()})
-                if self._stop.wait(3.0):
+                if self._stop_ev.wait(3.0):
                     return
                 continue
             self.state.error = ""
             s.settimeout(0.5)
             buf = b""
-            while not self._stop.is_set():
+            while not self._stop_ev.is_set():
                 try:
                     chunk = s.recv(65535)
                 except socket.timeout:
@@ -281,7 +281,7 @@ class TcpSource(_Source):
                 s.close()
             except Exception:
                 pass
-            if self._stop.wait(2.0):
+            if self._stop_ev.wait(2.0):
                 return
 
 
@@ -299,7 +299,7 @@ class SimSource(_Source):
     def run(self):
         t0 = time.time()
         heading = 45.0
-        while not self._stop.is_set():
+        while not self._stop_ev.is_set():
             t = time.time() - t0
             heading = (45.0 + 60.0 * math.sin(t / 40.0)
                        + 8.0 * math.sin(t / 7.0)) % 360.0
@@ -323,7 +323,7 @@ class SimSource(_Source):
                 "state_source": "SIM",
             }
             self.state.process(obj, time.time())
-            self._stop.wait(1.0 / self.rate)
+            self._stop_ev.wait(1.0 / self.rate)
 
 
 # ────────────────────────────────────────────────────────────────────────

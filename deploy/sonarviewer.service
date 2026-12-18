@@ -1,0 +1,24 @@
+# /etc/systemd/system/sonarviewer.service
+# Install: sudo cp deploy/sonarviewer.service /etc/systemd/system/
+#          sudo systemctl daemon-reload && sudo systemctl enable --now sonarviewer
+[Unit]
+Description=SonarViewer - Ping2 echosounder acquisition (web on :8090)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=usv
+Group=usv
+WorkingDirectory=/home/usv/USV/SonarViewer
+ExecStart=/home/usv/USV/SonarViewer/venv/bin/python /home/usv/USV/SonarViewer/run.py
+Environment=PYTHONUNBUFFERED=1
+# Uncomment to connect to the sonar at startup without using the web page:
+#Environment=SONAR_PORT=/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_BG04IBSD-if00-port0
+Restart=always
+RestartSec=5
+KillMode=control-group
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target
