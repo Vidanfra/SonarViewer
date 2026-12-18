@@ -43,6 +43,9 @@ CFG_DEFAULTS = {k: v for k, v in _CFG_DEFAULTS.items() if k.startswith("dyn_")}
 
 GAIN_VALUES = [0.6, 1.8, 5.5, 12.9, 30.2, 66.1, 144.0]
 RESEND_S = 1.0           # re-send a setting not confirmed by the profiles after this
+T_PROC_S = 0.025         # firmware overhead per ping (measured on the Ping2: 23-26 ms at any window)
+T_PROC_MAX_S = 0.1
+RATE_SETTLE_PINGS = 3    # pings ignored by the overhead estimate after a window/interval change
 GAIN_HYST = math.log(1.25)   # a gain step must bring the peak >25 % closer to the target
 CLIPPED_PEAK = 400.0         # stand-in value for a clipped peak (true value unknown)
 SEARCH_DWELL = 3         # profiles per search step (after the step is applied)
@@ -219,7 +222,11 @@ class DynamicController:
         self.last_lock_gain = None
         self.min_window_rt = None     # runtime min window (raised on NACK)
         self.period_ema = None
-        self.t_proc = 0.02
+        self.t_proc = T_PROC_S
+        self.last_dt = None           # last ping-to-ping time (s); None after a lost ping
+        self._settle_key = None
+        self._settle_n = 0
+        self.t_reassert = 0.0         # last time manual mode was re-asserted
         self._last_pn = None
         self._last_t = None
         self.plan = {}
@@ -241,16 +248,34 @@ class DynamicController:
         self.events.append({"t": time.time(), "text": text})
         del self.events[:-12]
 
-    def on_nack(self, nacked_id, text):
+    def on_nack(self, nacked_id, text) -> bool:
+        """Returns True when the sonar turned out to be back in auto mode (it
+        was reset: every volatile setting is lost) and manual mode was
+        requested again."""
         with self._lock:
+            if self.active and "auto mode" in str(text or "").lower():
+                # "can't set range/gain in auto mode": nothing to do with the
+                # window length. Every pending command gets this NACK, so
+                # react once, then let the next pings re-send everything.
+                self.cmd_window = None
+                self.cmd_gain = None
+                self.cmd_interval = None
+                now = time.time()
+                if now - self.t_reassert < RESEND_S:
+                    return False
+                self.t_reassert = now
+                self._send("mode_auto", 0)
+                self._event("sonar was back in auto mode: manual mode requested again")
+                return True
             self._event(f"NACK {nacked_id}: {text}")
             if nacked_id == PP.SET_RANGE:
-                cur = self.min_window_rt or 2.0
-                self.min_window_rt = min(50.0, cur * 1.5)
+                cur = self.cmd_window["length"] / 1000.0 if self.cmd_window else 2.0
+                self.min_window_rt = min(50.0, max(cur, self.min_window_rt or 0.0) * 1.5)
                 self.cmd_window = None
                 self._event(f"set_range refused: min window raised to {self.min_window_rt:.1f} m")
             elif nacked_id == PP.SET_PING_INTERVAL:
                 self.cmd_interval = None
+            return False
 
     # -- per ping -------------------------------------------------------------
     def on_ping(self, ping: dict, det, accepted: bool, trk, cfg: dict):
@@ -262,20 +287,35 @@ class DynamicController:
 
     def _measure_period(self, ping):
         pn, t = ping["ping_number"], ping["t"]
+        self.last_dt = None
         if self._last_pn is not None and pn == self._last_pn + 1 and t > self._last_t:
             dt = t - self._last_t
             if dt < 2.0:
+                self.last_dt = dt
                 self.period_ema = dt if self.period_ema is None else 0.8 * self.period_ema + 0.2 * dt
         self._last_pn, self._last_t = pn, t
 
     def _learn_proc_time(self, win_hi, c):
         """When the device runs slower than requested, learn its processing
-        overhead so f_max reflects what the firmware really achieves."""
-        if self.period_ema is None or not self.cmd_interval:
+        overhead so f_max reflects what the firmware really achieves.
+
+        Uses single ping-to-ping times, and only once the window and the
+        interval have been stable for a few pings: an average still holding
+        the previous, slower interval looks like a huge overhead. While the
+        device keeps up, the estimate decays back to the nominal value, so a
+        wrong estimate can never hold the rate down for good."""
+        key = (self.cmd_interval, round(win_hi, 1))
+        if key != self._settle_key:
+            self._settle_key, self._settle_n = key, 0
+        self._settle_n += 1
+        if (self.last_dt is None or not self.cmd_interval
+                or self._settle_n <= RATE_SETTLE_PINGS):
             return
-        if self.period_ema > 1.1 * self.cmd_interval / 1000.0:
-            est = self.period_ema - 2.0 * win_hi / c
-            self.t_proc = min(0.3, max(0.005, 0.9 * self.t_proc + 0.1 * est))
+        if self.last_dt > 1.1 * self.cmd_interval / 1000.0 + 0.005:
+            est = self.last_dt - 2.0 * win_hi / c
+            self.t_proc = min(T_PROC_MAX_S, max(0.005, 0.9 * self.t_proc + 0.1 * est))
+        else:
+            self.t_proc += 0.05 * (T_PROC_S - self.t_proc)
 
     def _on_ping(self, ping, det, accepted, trk, cfg):
         now = ping["t"]               # ping time: wall clock live, deterministic in replays

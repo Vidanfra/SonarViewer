@@ -46,7 +46,7 @@ HOUSEKEEPING = [PP.VOLTAGE_5, PP.PROCESSOR_TEMPERATURE, PP.PCB_TEMPERATURE]
 HOUSEKEEPING_SLOW = [PP.SPEED_OF_SOUND, PP.PING_INTERVAL, PP.MODE_AUTO, PP.PING_ENABLE]
 DYNAMIC_KEYS = {"gain_setting", "range", "mode_auto", "ping_interval"}
 
-STREAM_WATCHDOG_MIN_S = 0.6   # re-send continuous_start if no profile for max(this, 5 periods)
+STREAM_WATCHDOG_MIN_S = 0.6   # re-send continuous_start if no profile for max(this, 5 periods, 2.5 requested intervals)
 RECONNECT_S = 2.0             # retry period after an established link is lost
 STALL_S = 0.15                # reader loop gaps above this are counted as stalls
 
@@ -361,7 +361,10 @@ class PingService:
                     t_ctrl = now
                     self.emit(self.control_status())
                 last = self._last_profile_t or t_cs
-                wd = max(STREAM_WATCHDOG_MIN_S, 5.0 * (self._period or 0.2))
+                # the requested interval counts too: right after slowing down to
+                # 1 Hz the measured period is still the old, short one
+                wd = max(STREAM_WATCHDOG_MIN_S, 5.0 * (self._period or 0.2),
+                         2.5 * (self.dev.get("ping_interval") or 0) / 1000.0)
                 if (self.dev.get("ping_enabled", 1) and now - last > wd
                         and now - t_cs > wd):
                     self._write(PP.pack_continuous_start())
@@ -401,7 +404,12 @@ class PingService:
                 text = text.decode(errors="replace").rstrip("\x00")
             self.stats["nacks"] += 1
             self.stats["last_nack"] = {"id": fields.get("nacked_id"), "text": text}
-            self.controller.on_nack(fields.get("nacked_id"), text)
+            if self.controller.on_nack(fields.get("nacked_id"), text):
+                # the sonar was reset: its speed of sound is lost too
+                sos = (self.get_cfg() or {}).get("sonar_speed_of_sound")
+                if sos:
+                    self.send_set("speed_of_sound", int(sos))
+                self.request_async(PP.SPEED_OF_SOUND)
             return
         if mid == PP.ACK:
             return

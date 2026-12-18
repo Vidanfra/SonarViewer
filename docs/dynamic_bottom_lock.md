@@ -28,7 +28,7 @@ Every profile goes through the same steps, in the serial reader thread (`backend
    - The prediction sets the search gate (15 % of depth above, 30 % below, at least 0.5 m) and places the scan window. It never replaces the measurement.
    - **LOCK** after 3 consistent detections.
    - **SEARCH** after 5 misses lasting at least 1 s. The search windows start at the transducer and grow to 1.5×, 3× and 6× the last depth, so a bottom that jumped upward is never confused with its own multiple.
-5. **Control.** Commands go to the sonar without waiting for a reply. Each one is confirmed through the fields every profile carries (`scan_start`, `scan_length`, `gain_setting`), and re-sent if it is not applied within 1 s.
+5. **Control.** Commands go to the sonar without waiting for a reply. Each one is confirmed through the fields every profile carries (`scan_start`, `scan_length`, `gain_setting`), and re-sent if it is not applied within 1 s. If the sonar refuses them because it is back in auto mode (it was reset, for example by a power dip), manual mode and the saved speed of sound are sent again.
 6. **Confidence.** Combines signal-to-noise ratio, how clear the first arrival is, and agreement with the prediction. It is capped at 40 % while the tracker is not locked, so soundings taken during a search are not valid.
 
 ## Default vs Dynamic
@@ -70,7 +70,7 @@ The gain loop keeps that strength at any depth. The label compares **PK**, the m
 |---|---|---|---|
 | Flat, uniform bottom; high-resolution survey | Fix, at the spacing you need | 40–60 % | 10–30 % |
 | Steep slopes, canyon walls, rocky bottom | Dyn 60–100 % | 50–70 % | 60–100 % |
-| Very shallow (Albufera, 0.4–2 m) | Fix, or Dyn 100 % | 10–40 % (keeps ringing short) | 20–50 % (the 2 m minimum dominates) |
+| Very shallow (under 2 m) | Fix, 5 Hz | 10–40 % | Shortest scan (see *Ringing* below); under about 0.6 m not reliable |
 | Deep (> 50 m), soft or muddy bottom, weak echo | Dyn 50–80 % | 70–90 % | 40–60 % |
 | Noisy conditions (engine, interference, turbidity) | Dyn, lower % | Lower | Narrower |
 | Water column needed (vegetation, fish, plumes) | Any | 40–60 % | Record: Column |
@@ -83,12 +83,14 @@ Signs that a setting needs changing:
 
 ## Limits
 
-- **Not yet validated on the real sensor.** These behaviours still need checking in the field:
-  - Whether the Ping2 applies the window and gain in manual mode, and its minimum window.
-  - Its real ping-rate limits.
-  - How its gain steps scale the profile.
-
-  The controller adapts to firmware adjustments, refusals and slower ping rates, and reports them as events in the Sonar drawer.
+- **Checked on the real Ping2 (firmware 1.0, in air, 18/12/2026).**
+  - Window, gain and interval are applied exactly, within 1–2 pings. The shortest window is 1 m.
+  - Range and gain commands are refused in auto mode.
+  - The sonar needs about 23 ms per ping on top of the listening time: about 20 Hz with windows ending at up to 20 m, 6 Hz at 100 m.
+- **Not yet validated in water.** The bottom detection on real echoes, and how the gain steps scale the echo.
 - **Sample geometry is assumed.** Sample *i* is taken at `scan_start + i·scan_length/199`. If Blue Robotics confirms /200, there is a scale error of about 0.5 %. A bar check at two depths measures both this and the absolute offset of the onset.
 - **Slopes.** With a 25° beam, any single-beam echosounder sees first the closest point inside the footprint. On slopes steeper than about 12°, the onset is shallower than the depth directly below the boat.
-- **Ringing.** If high gain makes the ringing clip exactly where a very shallow bottom is, that echo cannot be recovered. Lower the gain.
+- **Ringing sets the minimum depth.** The profile is clipped by transducer ringing next to the transducer, and a bottom inside that zone cannot be recovered.
+  - It depends mostly on the scan length, because the firmware lengthens the pulse with it (26 µs at 1 m, 139 µs at 5 m, 2765 µs at 100 m). In the 28/11 logs (in water, auto mode) the clipping ended at about 0.2–0.6 m with 2.5 m windows, and at 1.7–1.9 m with 10–20 m windows.
+  - In air, lowering the gain did not shorten it. In water the few short-window pings had gain 1–2 only, so the effect of the gain is not known.
+  - Moving real bottom echoes from those logs to shallower depths, the detector found them within 5 cm in 6 of 6 pings from 0.9 m with gain 1, in 4–5 of 6 at 0.6–0.8 m, and not reliably at 0.5 m or less. With gain 2 it missed some even at 1 m.

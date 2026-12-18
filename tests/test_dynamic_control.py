@@ -205,3 +205,60 @@ def test_fixed_rate_never_above_max_and_constant_where_possible(D, hz):
         assert p["f_target_hz"] == pytest.approx(hz, rel=0.15)   # only band nudges
     else:
         assert p["limited"]
+
+
+def _drive(ctrl, cfg, n, state, overhead_s=0.023):
+    """Closed loop against a device timed like the real Ping2: the period is
+    the requested interval, or listening time + overhead when that is longer."""
+    det = Detection(range_m=8.0, conf=90, peak=135, sat_n=0)
+    for _ in range(n):
+        iv = (ctrl.cmd_interval or 100) / 1000.0
+        state["t"] += max(iv, 2 * 10.0 / C + overhead_s)
+        state["pn"] += 1
+        ctrl.on_ping(_ping(state["pn"], state["t"], 6500, 3500, 2), det, True,
+                     FakeTracker(rng=8.0), cfg)
+
+
+def test_rate_recovers_after_a_slow_period():
+    """1 Hz followed by a faster rate: the old interval must not be taken
+    for processing time (it held the real sonar at ~3 Hz)."""
+    ctrl = DynamicController(lambda k, v: None)
+    ctrl.activate()
+    st = {"t": 100.0, "pn": 0}
+    _drive(ctrl, {**DEFAULTS, "dyn_rate_pct": 0}, 8, st)
+    assert ctrl.cmd_interval == pytest.approx(1000, abs=20)
+    for hz in (3.0, 6.0, 12.0):
+        _drive(ctrl, {**DEFAULTS, "dyn_rate_mode": "fixed", "dyn_rate_fixed_hz": hz}, 15, st)
+        assert ctrl.cmd_interval == pytest.approx(1000 / hz, rel=0.06)
+        assert not ctrl.plan["rate_limited"]
+    assert ctrl.t_proc < 0.035
+
+
+def test_real_overhead_is_learned_and_forgotten():
+    ctrl = DynamicController(lambda k, v: None)
+    ctrl.activate()
+    st = {"t": 100.0, "pn": 0}
+    _drive(ctrl, {**DEFAULTS, "dyn_rate_pct": 100}, 60, st, overhead_s=0.09)
+    slow = ctrl.t_proc
+    assert slow > 0.045
+    _drive(ctrl, {**DEFAULTS, "dyn_rate_pct": 100}, 120, st)
+    assert ctrl.t_proc < 0.03
+
+
+def test_nack_in_auto_mode_requests_manual_mode_again():
+    sent = []
+    ctrl = DynamicController(lambda k, v: sent.append((k, v)))
+    ctrl.activate()
+    sent.clear()
+    assert ctrl.on_nack(PP.SET_RANGE, "can't set range in auto mode")
+    assert not ctrl.on_nack(PP.SET_GAIN_SETTING, "can't set gain in auto mode")   # same event
+    assert sent == [("mode_auto", 0)]
+    assert ctrl.min_window_rt is None and ctrl.cmd_interval is None
+
+
+def test_nack_too_short_scales_from_the_requested_window():
+    ctrl = DynamicController(lambda k, v: None)
+    ctrl.activate()
+    ctrl._set_window(0.0, 0.8, 100.0, _ping(1, 100.0, 0, 5000, 3))
+    ctrl.on_nack(PP.SET_RANGE, "range too short")
+    assert ctrl.min_window_rt == pytest.approx(1.2)

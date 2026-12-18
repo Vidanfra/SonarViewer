@@ -14,7 +14,7 @@ Emulated device behaviour
   * the serial link bandwidth (bytes become readable at the baud rate);
   * auto mode: window 0 .. ~1.5 x depth, high gain (clipped bottom echo)
     and a distance biased by the pulse length and averaged over ~1.5 s, as
-    observed on the real unit; set_range / set_gain are ignored in auto;
+    observed on the real unit; set_range / set_gain are refused (NACK) in auto;
   * manual mode: window and gain as set; distance = strongest sample.
 
 Acoustic scene: a bottom that drifts between ~7 and ~55 m, with a steep
@@ -201,15 +201,17 @@ class SimSonarModel:
     def apply_set(self, msg_id: int, f: dict):
         """Returns (ok, nack_text)."""
         if msg_id == PP.SET_RANGE:
-            if f["scan_length"] < max(1, self.min_scan_length_mm):
-                return False, f"scan_length below {self.min_scan_length_mm} mm"
-            if not self.mode_auto:                 # auto mode overrides the window
-                self.scan_start, self.scan_length = int(f["scan_start"]), int(f["scan_length"])
+            if self.mode_auto:                     # texts as sent by the real Ping2
+                return False, "can't set range in auto mode"
+            if f["scan_length"] < max(1000, self.min_scan_length_mm):
+                return False, "range too short"
+            self.scan_start, self.scan_length = int(f["scan_start"]), int(f["scan_length"])
         elif msg_id == PP.SET_GAIN_SETTING:
             if not 0 <= f["gain_setting"] <= 6:
                 return False, "gain out of range"
-            if not self.mode_auto:
-                self.gain_setting = int(f["gain_setting"])
+            if self.mode_auto:
+                return False, "can't set gain in auto mode"
+            self.gain_setting = int(f["gain_setting"])
         elif msg_id == PP.SET_MODE_AUTO:
             self.mode_auto = int(bool(f["mode_auto"]))
         elif msg_id == PP.SET_PING_INTERVAL:
